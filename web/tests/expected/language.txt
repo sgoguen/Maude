@@ -1,0 +1,8 @@
+result NzNat: 26
+result State: done with ('f |-> 720, 'n |-> 0)
+Solution 1 (state 10) ; M --> 'r |-> 0, 's |-> 0, 'x |-> 1
+Solution 2 (state 11) ; M --> 'r |-> 0, 's |-> 1, 'x |-> 2
+Solution 3 (state 12) ; M --> 'r |-> 1, 's |-> 0, 'x |-> 2
+No more solutions.
+Solution 1 (state 10) ; M --> 'r |-> 0, 's |-> 0, 'x |-> 1
+No solution.

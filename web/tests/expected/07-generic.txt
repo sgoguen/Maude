@@ -1,0 +1,12 @@
+result NeList{Qid}: 'bread 'eggs 'milk
+result NzNat: 3
+result Bool: true
+result NeSet{Qid}: 'eggs, 'milk, 'tea
+result Map{Qid,Nat}: 'milk |-> 3, 'tea |-> 2
+result NzNat: 2
+result Pair{String,Nat}: < "Maude", 1999 >
+result NzNat: 2000
+result NzNat: 9
+result String: "elephant"
+result NeList{Qid}: 'work then 'eat then 'wake
+result NeList{Nat<}: 1 2 5 5 6 9

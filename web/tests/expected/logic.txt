@@ -1,0 +1,8 @@
+result Bool: true
+result Bool: true
+result Bool: true
+result Bool: true
+result Bool: true xor Q xor Q and P
+result Bool: B xor A and B
+result Bool: true
+result Bool: true

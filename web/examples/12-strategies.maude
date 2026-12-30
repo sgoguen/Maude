@@ -1,0 +1,99 @@
+***(
+  Lesson 12. Strategies: choosing which future
+
+  Rules say what CAN happen. A strategy says what you WANT to try, without
+  touching the rules. The rules of a game stay the rules of the game, and the
+  strategy is how you play it.
+)
+
+*** 1. Rules as building blocks
+
+mod VENDING is
+  sorts Thing State .
+  subsort Thing < State .
+  ops $ q cake coffee : -> Thing [ctor] .
+  op __ : State State -> State [ctor assoc comm] .
+  rl [buy-cake]   : $ => cake .
+  rl [buy-coffee] : $ => coffee q .
+  rl [change]     : q q q q => $ .
+endm
+
+*** "srewrite ... using" shows every result that the strategy allows.
+
+*** One rule by its name:
+srewrite $ $ using buy-cake .
+
+*** ;  one after the other       |  either of the two
+srewrite $ $ using buy-cake ; buy-coffee .
+srewrite $ $ using buy-cake | buy-coffee .
+
+*** *  any number of times       !  as long as it's possible
+srewrite $ $ $ using buy-cake * .
+srewrite $ $ $ $ using buy-coffee ! .
+
+*** Coffee until the money is gone, then change the coins, then a cake:
+srewrite $ $ $ $ using buy-coffee ! ; change ; buy-cake .
+
+*** A strategy can fail. Then it has no result:
+srewrite $ using change .
+
+*** Try something, else something different. "all" is any rule.
+srewrite $ q using change or-else buy-coffee .
+srewrite $ $ using all ; all .
+
+*** "match" only looks at the state. As a last step it's a filter:
+srewrite $ $ using all ! ; match cake S:State .
+
+*** 2. A game
+
+***(
+  There are numbers on a blackboard. A move wipes out two of them and writes
+  their average, rounded down. The last number is your score. The rules
+  don't say which two to take, and it matters a lot.
+)
+
+mod BLACKBOARD is
+  protecting NAT .
+  sort Board .
+  subsort Nat < Board .
+  op __ : Board Board -> Board [ctor assoc comm] .
+  vars M N : Nat .
+  rl [play] : M N => (M + N) quo 2 .
+endm
+
+*** Which scores are possible?
+search 100 40 10 2 =>! N:Nat .
+
+*** 3. Strategies with names
+
+*** They live in strategy modules, "smod". "matchrew" takes a state apart, and
+*** play[M <- X] applies the rule with a variable already chosen.
+
+smod PLAYERS is
+  protecting BLACKBOARD .
+  protecting EXT-BOOL .
+  strats greedy careful @ Board .
+  ops largest smallest : Board -> Nat .
+  vars M N X Y : Nat .
+  vars B C : Board .
+
+  eq largest(N) = N .
+  eq largest(N B) = max(N, largest(B)) .
+  eq smallest(N) = N .
+  eq smallest(N B) = min(N, smallest(B)) .
+
+  *** always play the two extremes
+  sd greedy := (matchrew B such that X := largest(B) /\ Y := smallest(B)
+                  by B using play[M <- X, N <- Y]) ! .
+
+  *** always play the two smallest, and save the best for last
+  sd careful := (matchrew C such that X := smallest(C) /\ X B := C
+                    /\ Y := smallest(B)
+                  by C using play[M <- X, N <- Y]) ! .
+endsm
+
+srewrite 100 40 10 2 using greedy .
+srewrite 100 40 10 2 using careful .
+
+*** Is "careful" the best there is? Look for a better score. There is none:
+search 100 40 10 2 =>! N:Nat such that N:Nat > 61 .

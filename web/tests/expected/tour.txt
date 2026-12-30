@@ -1,0 +1,33 @@
+result NzNat: 14
+result NzNat: 1606938044258990275541962092341162602522202993782792835301376
+result NzNat: 3
+result PosRat: 1/2
+result String: "Maude"
+result Bool: true
+result Bool: true
+result String: "fine"
+result Light: yellow
+result Light: green
+result NzNat: 3
+result NzNat: 18
+result List: 1 ; 2 ; 3 ; nil
+result NzNat: 3 + sum(X:List)
+result Bool: true
+result Bool: false
+result Bool: true
+Matcher 1 ; B --> pear plum ; I --> apple
+Matcher 2 ; B --> apple plum ; I --> pear
+Matcher 3 ; B --> apple pear ; I --> plum
+result State: q cake cake coffee
+Solution 1 (state 17) ; S:State --> q
+No more solutions.
+No solution.
+Solution 1 (state 3) ; S:State --> cake cake
+Solution 2 (state 4) ; S:State --> q cake coffee
+Solution 3 (state 5) ; S:State --> q q coffee coffee
+No more solutions.
+result System: done | 2 | done
+Solution 1 (state 10) ; N --> 2
+Solution 2 (state 11) ; N --> 1
+No more solutions.
+Solution 1 (state 11) ; N --> 1

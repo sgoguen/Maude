@@ -1,0 +1,23 @@
+result Qid: 'to
+result Qid: 'not
+result Bool: true
+result List: 'not 'or 'be 'to
+result Bool: true
+result Bool: false
+Matcher 1 ; L --> nil ; M --> 'a 'b 'c
+Matcher 2 ; L --> 'a ; M --> 'b 'c
+Matcher 3 ; L --> 'a 'b ; M --> 'c
+Matcher 4 ; L --> 'a 'b 'c ; M --> nil
+result NzNat: 2
+result Bool: true
+Matcher 1 ; C --> 7' ; H --> J Q K K
+Matcher 2 ; C --> K ; H --> 7' 7' J Q
+result Set: red, green, blue
+result Set: red, green
+Matcher 1 ; C --> red ; D:Colour --> green ; Matched portion = red, green
+Matcher 2 ; C --> red ; D:Colour --> blue ; Matched portion = red, blue
+Matcher 3 ; C --> green ; D:Colour --> red ; Matched portion = red, green
+Matcher 4 ; C --> green ; D:Colour --> blue ; Matched portion = green, blue
+Matcher 5 ; C --> blue ; D:Colour --> red ; Matched portion = red, blue
+Matcher 6 ; C --> blue ; D:Colour --> green ; Matched portion = green, blue
+result List: 1 2 5 5 6 9

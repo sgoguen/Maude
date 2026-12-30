@@ -1,0 +1,12 @@
+Solution 1 (state 9) ; empty substitution
+Solution 1 (state 0) ; L --> farmer wolf goat cabbage ; R --> nobody
+Solution 2 (state 1) ; L --> wolf cabbage ; R --> farmer goat
+Solution 3 (state 2) ; L --> farmer wolf cabbage ; R --> goat
+Solution 4 (state 3) ; L --> cabbage ; R --> farmer wolf goat
+Solution 5 (state 4) ; L --> wolf ; R --> farmer goat cabbage
+Solution 6 (state 5) ; L --> farmer goat cabbage ; R --> wolf
+Solution 7 (state 6) ; L --> farmer wolf goat ; R --> cabbage
+Solution 8 (state 7) ; L --> goat ; R --> farmer wolf cabbage
+Solution 9 (state 8) ; L --> farmer goat ; R --> wolf cabbage
+Solution 10 (state 9) ; L --> nobody ; R --> farmer wolf goat cabbage
+No more solutions.

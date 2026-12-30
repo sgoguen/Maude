@@ -1,0 +1,17 @@
+result Clock: clock(2)
+result Clock: clock(5)
+result Clock: clock(9)
+result Place: at(0)
+Solution 1 (state 1) ; P:Place --> at(-1)
+Solution 2 (state 2) ; P:Place --> at(1)
+No more solutions.
+Solution 1 (state 6) ; empty substitution
+No more solutions.
+result Soup: H2 H2 H2O H2O CO2
+Solution 1 (state 3) ; S:Soup --> H2O H2O H2O H2O C
+Solution 2 (state 4) ; S:Soup --> H2 H2 H2O H2O CO2
+No more solutions.
+result Room: room(22, on)
+No solution.
+result Race: run(10) vs run(0)
+result ?: run(5) vs run(5)

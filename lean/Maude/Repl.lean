@@ -32,10 +32,12 @@ partial def next (r : Reader) : IO (Option Tok) := do
 def make (line : IO (Option String)) (dir : System.FilePath) (file : String) : IO Reader :=
   return { line, dir, file, st := ← IO.mkRef ({}, #[], 0) }
 
-def ofFile (p : System.FilePath) : IO Reader := do
-  let lines := ((fromBytes (← IO.FS.readBinFile p)).splitOn "\n").toArray
+def ofBytes (b : ByteArray) (p : System.FilePath) : IO Reader := do
+  let lines := ((fromBytes b).splitOn "\n").toArray
   let n ← IO.mkRef 0
   make (do let i ← n.modifyGet fun i => (i, i+1); return lines[i]?) (p.parent.getD ".") p.toString
+
+def ofFile (p : System.FilePath) : IO Reader := do ofBytes (← IO.FS.readBinFile p) p
 
 end Reader
 
@@ -79,12 +81,22 @@ structure World where
   loaded : Array String := #[]
   attrIds : List String := []
   traceIds : List String := []
+  /-- where the last `rewrite` started -/
+  start : Option Term := none
+  /-- told of every rewrite, besides tracing (used by the web editor) -/
+  record : Option (Printer → Event → Term → Subst → Term → IO Unit) := none
 
 structure Repl where
   w : IO.Ref World
   lib : Array System.FilePath
+  /-- files that are held in memory, and looked for first -/
+  files : Std.HashMap String String := {}
   /-- print `>` prompts -/
   interactive : Bool := false
+  /-- report input that ends in the middle of a command or module -/
+  strict : Bool := false
+  /-- what `quit` does -/
+  quit : IO Unit := do say "Bye.\n"; (← IO.getStdout).flush; IO.Process.exit 0
 
 def moduleEnds : List String :=
   ["endfm", "endm", "endfth", "endth", "endom", "endoth", "endsm", "endsth", "jbo"]
@@ -143,9 +155,12 @@ def tableFor (r : Repl) (n : String) (f : Flat) : IO STable := do
 def engFor (r : Repl) (n : String) (f : Flat) : IO Eng := do
   currentTable.set (some (← r.tableFor n f))
   let fl ← r.flags
-  let hook := if fl.trace || fl.attr then
-      let p : Printer := { g := f.sig, opts := fl.print, vars := f.gram.vars }
-      some (r.event p) else none
+  let p : Printer := { g := f.sig, opts := fl.print, vars := f.gram.vars }
+  let hook := match (← r.w.get).record with
+    | some h => some fun ev t σ u => do
+        if fl.trace || fl.attr then r.event p ev t σ u
+        h p ev t σ u
+    | none => if fl.trace || fl.attr then some (r.event p) else none
   match (← r.w.get).engs.get? n with
   | some e => return { e with hook }
   | none =>
@@ -244,7 +259,7 @@ def runRew (r : Repl) (e : Eng) (f : Flat) (t : Term) (gas : Option Nat) (lim : 
     | none => e.rewrite t lim
   r.stats e start
   r.result f u
-  r.w.modify fun w => { w with saved := .rew e f u gas }
+  r.w.modify fun w => { w with saved := .rew e f u gas, start := some t }
 
 def rewriteCmd (r : Repl) (frew : Bool) (ts : Array String) : IO Unit := do
   let (lim, ts) := limits ts
@@ -860,6 +875,8 @@ def endings : List System.FilePath := [".maude", ".fm", ".obj", ""]
 
 /-- Find a file: next to the current one, in the working directory, in the library. -/
 def findFile (r : Repl) (dir : System.FilePath) (name : String) : IO (Option System.FilePath) := do
+  for e in endings do
+    if r.files.contains (name ++ e.toString) then return some (name ++ e.toString)
   for d in [dir, ("." : System.FilePath)] ++ r.lib.toList do
     for e in endings do
       let p := if name.startsWith "/" then System.FilePath.mk (name ++ e.toString) else d / (name ++ e.toString)
@@ -867,14 +884,26 @@ def findFile (r : Repl) (dir : System.FilePath) (name : String) : IO (Option Sys
         if !(← p.isDir) then return some p
   return none
 
+def openFile (r : Repl) (p : System.FilePath) : IO Reader :=
+  match r.files.get? p.toString with
+  | some s => Reader.ofBytes s.toUTF8 p
+  | none => Reader.ofFile p
+
+mutual
+
 /-- Read and carry out everything from `src`.  With `lazy`, modules are only
     stored, and processed when they are needed. -/
 partial def run (r : Repl) (src : Reader) (lazy : Bool := false) : IO Unit := do
-  let prompt : IO Unit := do
+  repeat
     if r.interactive && src.file == "<standard input>" then
       let out ← IO.getStdout
       out.putStr "Maude> "
       out.flush
+    if (← r.step src lazy).isNone then break
+
+/-- Read and carry out one module, view or command.  Returns its first token,
+    or nothing at the end of the input. -/
+partial def step (r : Repl) (src : Reader) (lazy : Bool := false) : IO (Option Tok) := do
   let guarded (line : Nat) (act : IO Unit) : IO Unit := do
     try act catch e =>
       (← IO.getStdout).flush
@@ -890,64 +919,70 @@ partial def run (r : Repl) (src : Reader) (lazy : Bool := false) : IO Unit := do
         ts := ts.push t
         if stop last t then break
     return ts
-  repeat
-    prompt
-    let some t := ← src.next | break
-    let k := t.s
-    if k == "." then continue
-    if moduleStarts.contains k then
-      let ts ← collect #[t] fun l t => moduleEnds.contains t.s && (l.s.endsWith "." || l.s == "is")
-      let name := (ts[1]?.map (·.s)).getD ""
-      let old := (← db.get).mods.contains name || (← db.get).pending.contains name
-      if old && !lazy then
-        dropDerived
-        r.w.modify fun w => { w with engs := {}, tables := {}, saved := .none }
-        IO.eprintln s!"Advisory: redefining module {name}."
-      db.modify fun d => { d with order := if d.order.contains name then d.order else d.order.push name, current := name
-                                  mods := d.mods.erase name, pending := d.pending.insert name (ts, d.auto) }
-      if k == "omod" || k == "oth" then
-        IO.eprintln s!"Warning: {src.file}, line {t.line}: object-oriented modules are not part of this version"
-        db.modify fun d => { d with pending := d.pending.erase name }
-      else if !lazy then guarded t.line do let _ ← getMod name
-    else if k == "view" then
-      let ts ← collect #[t] fun _ t => t.s == "endv"
-      let name := (ts[1]?.map (·.s)).getD ""
-      if (← db.get).views.contains name then
-        dropDerived
-        r.w.modify fun w => { w with engs := {}, tables := {} }
-      db.modify fun d => { d with views := d.views.erase name, pendingViews := d.pendingViews.insert name ts }
-      if !lazy then guarded t.line do let _ ← getView name
-    else if k == "q" || k == "quit" then
-      say "Bye.\n"
-      (← IO.getStdout).flush
-      IO.Process.exit 0
-    else if k == "eof" then break
-    else if k == "load" || k == "sload" || k == "in" then
-      let ts ← if t.eol then pure #[t] else collect #[t] fun _ t => t.eol
-      let name := String.join (strs (ts.extract 1 ts.size)).toList
-      let name := if name.startsWith "\"" then (name.drop 1).dropRight 1 else name
-      match ← r.findFile src.dir name with
-      | some p =>
-        if k == "sload" && (← r.w.get).loaded.contains p.toString then pure () else
-        r.w.modify fun w => { w with loaded := w.loaded.push p.toString }
-        r.run (← Reader.ofFile p)
-      | none => guarded t.line (fail s!"unable to locate file: {name}")
-    else if ["pwd", "ls", "cd", "pushd", "popd"].contains k then
-      if !t.eol then let _ ← collect #[] fun _ t => t.eol
-      if k == "pwd" then say ((← IO.currentDir).toString ++ "\n")
-    else if k == "(" then
-      -- input for a Full Maude style loop: skipped
-      let mut depth := 1
-      while depth > 0 do
-        match ← src.next with
-        | none => depth := 0
-        | some t => if t.s == "(" then depth := depth + 1 else if t.s == ")" then depth := depth - 1
-      IO.eprintln s!"Warning: {src.file}, line {t.line}: no loop state"
-    else
-      let ts ← collect #[] fun _ t => t.s == "." && t.eol
-      let ts := if ts.back?.map (·.s) == some "." then ts.pop else ts
-      guarded t.line (r.command k (strs ts))
-      (← IO.getStdout).flush
+  let some t := ← src.next | return none
+  let k := t.s
+  if k == "." then return some t
+  if moduleStarts.contains k then
+    let ts ← collect #[t] fun l t => moduleEnds.contains t.s && (l.s.endsWith "." || l.s == "is")
+    let name := (ts[1]?.map (·.s)).getD ""
+    if r.strict && !(ts.back?.any fun t => moduleEnds.contains t.s) then
+      guarded t.line (fail s!"module {name} does not end: `{("end" ++ k).replace "mod" "m"}` is missing")
+      return some t
+    let old := (← db.get).mods.contains name || (← db.get).pending.contains name
+    if old && !lazy then
+      dropDerived
+      r.w.modify fun w => { w with engs := {}, tables := {}, saved := .none }
+      IO.eprintln s!"Advisory: redefining module {name}."
+    db.modify fun d => { d with order := if d.order.contains name then d.order else d.order.push name, current := name
+                                mods := d.mods.erase name, pending := d.pending.insert name (ts, d.auto) }
+    if k == "omod" || k == "oth" then
+      IO.eprintln s!"Warning: {src.file}, line {t.line}: object-oriented modules are not part of this version"
+      db.modify fun d => { d with pending := d.pending.erase name }
+    else if !lazy then guarded t.line do let _ ← getMod name
+  else if k == "view" then
+    let ts ← collect #[t] fun _ t => t.s == "endv"
+    let name := (ts[1]?.map (·.s)).getD ""
+    if (← db.get).views.contains name then
+      dropDerived
+      r.w.modify fun w => { w with engs := {}, tables := {} }
+    db.modify fun d => { d with views := d.views.erase name, pendingViews := d.pendingViews.insert name ts }
+    if !lazy then guarded t.line do let _ ← getView name
+  else if k == "q" || k == "quit" then
+    r.quit
+    return none
+  else if k == "eof" then return none
+  else if k == "load" || k == "sload" || k == "in" then
+    let ts ← if t.eol then pure #[t] else collect #[t] fun _ t => t.eol
+    let name := String.join (strs (ts.extract 1 ts.size)).toList
+    let name := if name.startsWith "\"" then (name.drop 1).dropRight 1 else name
+    match ← r.findFile src.dir name with
+    | some p =>
+      if k == "sload" && (← r.w.get).loaded.contains p.toString then pure () else
+      r.w.modify fun w => { w with loaded := w.loaded.push p.toString }
+      r.run (← r.openFile p)
+    | none => guarded t.line (fail s!"unable to locate file: {name}")
+  else if ["pwd", "ls", "cd", "pushd", "popd"].contains k then
+    if !t.eol then let _ ← collect #[] fun _ t => t.eol
+    if k == "pwd" then say ((← IO.currentDir).toString ++ "\n")
+  else if k == "(" then
+    -- input for a Full Maude style loop: skipped
+    let mut depth := 1
+    while depth > 0 do
+      match ← src.next with
+      | none => depth := 0
+      | some t => if t.s == "(" then depth := depth + 1 else if t.s == ")" then depth := depth - 1
+    IO.eprintln s!"Warning: {src.file}, line {t.line}: no loop state"
+  else
+    let ts ← collect #[] fun _ t => t.s == "." && t.eol
+    if r.strict && ts.back?.map (·.s) != some "." then
+      guarded t.line (fail "this command does not end: a space and a period are missing")
+      return some t
+    let ts := if ts.back?.map (·.s) == some "." then ts.pop else ts
+    guarded t.line (r.command k (strs ts))
+    (← IO.getStdout).flush
+  return some t
+
+end
 
 end Repl
 end Maude

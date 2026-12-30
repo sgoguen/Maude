@@ -1,0 +1,95 @@
+***(
+  Lesson 1. Programs made of equations
+
+  You learned this in school: if x = 3 then you may replace x by 3
+  anywhere. Maude computes in exactly this way. It reads each equation
+  from left to right, looks for a place where the left side fits, and puts
+  the right side there. When no equation fits any more, that's the answer.
+)
+
+*** 1. Numbers from nothing
+
+***(
+  Let's pretend that Maude has no numbers. We need just two things:
+  zero, and "the one after" some number. So 3 is s s s 0.
+)
+
+fmod PEANO is
+  sort Number .
+  op 0 : -> Number [ctor] .               *** a constant: nothing before the arrow
+  op s_ : Number -> Number [ctor] .       *** s for successor: the next number
+
+  op _+_ : Number Number -> Number .
+  op _*_ : Number Number -> Number .
+  vars X Y : Number .
+
+  eq 0 + Y = Y .
+  eq s X + Y = s (X + Y) .                *** move one "s" outside, go on
+
+  eq 0 * Y = 0 .
+  eq s X * Y = Y + (X * Y) .
+endfm
+
+*** Put the cursor on the next line and read the steps in the panel. Each
+*** step names the equation that it used and what the variables stood for.
+red s s 0 + s s 0 .
+
+red s s s 0 * s s 0 .
+
+*** 2. There is no order of instructions
+
+***(
+  The equations are not a sequence, and "+" isn't a function that gets
+  called. They are facts. You could swap the lines in the module above
+  and get the same results.
+
+  This also means there's no assignment, no loop and no "return". To
+  repeat something, let the right side mention the operator again.
+)
+
+fmod FACTORIAL is
+  protecting NAT .            *** the real numbers of Maude, which are fast
+  op _! : Nat -> Nat .        *** so that we can write 5 !
+  op fib : Nat -> Nat .
+  var N : Nat .
+
+  eq 0 ! = 1 .
+  eq (s N) ! = s N * (N !) .  *** s N works here too: it means N + 1
+
+  eq fib(0) = 0 .
+  eq fib(1) = 1 .
+  eq fib(s s N) = fib(N) + fib(s N) .
+endfm
+
+red 5 ! .
+red 50 ! .
+red fib(15) .                 *** look at how many rewrites this took
+
+*** 3. Calculating with things you don't know
+
+*** Variables may appear in a question. Maude simplifies as far as the
+*** equations allow, and leaves the rest as it is.
+
+red in PEANO : s s 0 + X:Number .
+
+*** "in PEANO :" picks a module. Without it, the last one is used.
+*** Here no equation fits, because we only said what 0 + Y and s X + Y are:
+
+red in PEANO : X:Number + s s 0 .
+
+*** 4. Two promises you make
+
+***(
+  Maude trusts you on two points:
+
+    It ends.          An equation like  a = f(a)  would run forever.
+    One answer.       Whichever equation is used first, the end is the same.
+
+  If both hold, two expressions are equal exactly when they reduce to the
+  same thing. That's what == checks.
+)
+
+red in PEANO : s s 0 * s s 0 == s s 0 + s s 0 .
+
+*** Try it: add an operator that doubles a number, or one that compares two.
+*** (A comparison gives a Bool, which has the values true and false.)

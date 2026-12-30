@@ -1,0 +1,52 @@
+***(
+  Logic puzzles
+
+  The module BOOL is part of Maude, and it is a complete procedure for
+  propositional logic. It turns "and", "or", "not" and so on into sums and
+  products, where "xor" plays the part of +. Any formula that is always true
+  reduces to true.
+)
+
+*** 1. Is it always true?
+
+fmod LAWS is
+  protecting BOOL .
+  vars P Q R : Bool .
+endfm
+
+red (P and (P implies Q)) implies Q .
+red not (P and Q) == (not P or not Q) .
+red ((P implies Q) and (Q implies R)) implies (P implies R) .
+red ((P implies Q) implies P) implies P .              *** Peirce's law
+
+*** This one is a well-known mistake, so the answer isn't "true", but the
+*** condition under which it holds.
+red ((P implies Q) and Q) implies P .
+
+*** 2. Knights and knaves
+
+***(
+  On an island, knights always tell the truth and knaves always lie. Let the
+  variable A be true if person A is a knight. Then "A says P" means that
+  A and P are both true or both false.
+)
+
+fmod ISLAND is
+  protecting BOOL .
+  op _says_ : Bool Bool -> Bool [prec 60] .
+  op knave_ : Bool -> Bool [prec 30] .
+  vars A B C P : Bool .
+  eq A says P = not (A xor P) .
+  eq knave A = not A .
+endfm
+
+*** A says: "We are both knaves." Who is what?
+red A says (knave A and knave B) .
+
+*** Read the result: B, except when A and B. So B is a knight and A isn't.
+*** You can also check a guess:
+red (A says (knave A and knave B)) implies (knave A and B) .
+
+*** A says: "B is a knave." B says: "A and C are of the same kind."
+*** What is C?
+red ((A says knave B) and (B says not (A xor C))) implies knave C .

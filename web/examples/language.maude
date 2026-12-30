@@ -1,0 +1,108 @@
+***(
+  A programming language in a page
+
+  To define a language in Maude, write down its grammar as operators and
+  say with rules what each statement does. What you get is an interpreter.
+  And because it's Maude, also a tool that finds bugs in programs with
+  several threads.
+)
+
+*** 1. Expressions
+
+fmod EXPRESSIONS is
+  protecting INT .
+  protecting MAP{Qid, Int} * (sort Map{Qid,Int} to Memory) .
+  sorts Exp Test .
+  subsorts Qid Int < Exp .                      *** 'x is a variable of the program
+  subsort Bool < Test .
+  op _+_ : Exp Exp -> Exp [ditto] .
+  op _*_ : Exp Exp -> Exp [ditto] .
+  op _-_ : Exp Exp -> Exp [ditto] .
+  op _less_ : Exp Exp -> Test [ctor prec 37] .
+
+  op value : Exp Memory -> Int .
+  op holds : Test Memory -> Bool .
+  vars E F : Exp .
+  var N : Int .
+  var X : Qid .
+  var M : Memory .
+  eq value(N, M) = N .
+  eq value(X, M) = M[X] .
+  eq value(E + F, M) = value(E, M) + value(F, M) .
+  eq value(E * F, M) = value(E, M) * value(F, M) .
+  eq value(E - F, M) = value(E, M) - value(F, M) .
+  eq holds(E less F, M) = value(E, M) < value(F, M) .
+endfm
+
+red value('x * 'x + 1, 'x |-> 5) .
+
+*** 2. Statements
+
+mod LANGUAGE is
+  protecting EXPRESSIONS .
+  sorts Program Threads State .
+  op skip : -> Program [ctor] .
+  op _;_ : Program Program -> Program [ctor assoc id: skip prec 50] .
+  op _:=_ : Qid Exp -> Program [ctor prec 40] .
+  op while_do_od : Test Program -> Program [ctor] .
+  op if_then_else_end : Test Program Program -> Program [ctor] .
+  ops lock_ unlock_ : Qid -> Program [ctor prec 30] .
+
+  op [_] : Program -> Threads [ctor] .                       *** one thread
+  op done : -> Threads [ctor] .
+  op _||_ : Threads Threads -> Threads [ctor assoc comm id: done prec 60] .
+  op _with_ : Threads Memory -> State [ctor prec 70] .
+
+  vars P Q R : Program .
+  var X : Qid .
+  vars E F : Exp .
+  var B : Test .
+  var M : Memory .
+  var T : Threads .
+
+  *** A thread with nothing left to do goes away.
+  eq [skip] = done .
+
+  *** Each rule takes the first statement of some thread. T is all the others.
+  rl [assign] : [X := E ; R] || T with M => [R] || T with insert(X, value(E, M), M) .
+  rl [test]   : [while B do P od ; R] || T with M
+             => [if holds(B, M) then P ; while B do P od else skip end ; R] || T with M .
+  rl [test]   : [if E less F then P else Q end ; R] || T with M
+             => [if holds(E less F, M) then P else Q end ; R] || T with M .
+  eq [if true then P else Q end ; R] = [P ; R] .
+  eq [if false then P else Q end ; R] = [Q ; R] .
+  crl [lock]  : [lock X ; R] || T with M => [R] || T with insert(X, 1, M) if M[X] = 0 .
+  rl [unlock] : [unlock X ; R] || T with M => [R] || T with insert(X, 0, M) .
+endm
+
+*** 3. Running a program: 6 factorial
+
+rewrite ['n := 6 ; 'f := 1 ;
+         while 0 less 'n do
+           'f := 'f * 'n ;
+           'n := 'n - 1
+         od] with empty .
+
+*** 4. Two threads and a bug
+
+***(
+  Both threads add 1 to 'x. As in a real computer, this takes two steps:
+  read 'x into a register, then write the register plus 1 back. Search
+  tries all the ways in which the threads can take turns.
+)
+
+search ['r := 'x ; 'x := 'r + 1] || ['s := 'x ; 'x := 's + 1] with ('x |-> 0)
+  =>! done with M:Memory .
+
+*** In one of the endings 'x is 1, not 2. How does it get there?
+search [1] ['r := 'x ; 'x := 'r + 1] || ['s := 'x ; 'x := 's + 1] with ('x |-> 0)
+  =>! done with M:Memory such that M:Memory['x] < 2 .
+
+*** 5. The repair
+
+*** With a lock around the critical part, there's no bad ending any more:
+search [lock 'l ; 'r := 'x ; 'x := 'r + 1 ; unlock 'l] ||
+       [lock 'l ; 's := 'x ; 'x := 's + 1 ; unlock 'l] with ('x |-> 0, 'l |-> 0)
+  =>! done with M:Memory such that M:Memory['x] < 2 .
+
+*** Things to add: a statement "print", or "repeat ... until".

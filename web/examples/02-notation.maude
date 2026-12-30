@@ -1,0 +1,88 @@
+***(
+  Lesson 2. Your own notation
+
+  In most languages you can name things but not change what programs look
+  like. In Maude the grammar is yours. Every underscore in the name of an
+  operator is a hole for an argument.
+)
+
+*** 1. Holes anywhere
+
+fmod SHAPES is
+  protecting RAT .
+  sort Shape .
+  op square_ : Rat -> Shape [ctor] .
+  op _by_ : Rat Rat -> Shape [ctor] .
+  op area of_ : Shape -> Rat .
+  op _fits inside_ : Shape Shape -> Bool .
+  vars A B C D : Rat .
+
+  eq area of square A = A * A .
+  eq area of (A by B) = A * B .
+  eq (A by B) fits inside (C by D) = A <= C and B <= D .
+  eq square A fits inside (C by D) = (A by A) fits inside (C by D) .
+endfm
+
+red area of (3 by 1/2) .
+red square 2 fits inside (3 by 4) .
+
+*** 2. Which one goes first?
+
+***(
+  With new notation comes the question of how to read  a or b and c.
+  "prec" gives an operator a number. A lower number binds more tightly.
+  "gather" says how equals group: (E e) to the left, (e E) to the right.
+)
+
+fmod LOGIC is
+  sort Prop .
+  ops p q r : -> Prop [ctor] .
+  op ~_ : Prop -> Prop [ctor prec 10] .
+  op _/\_ : Prop Prop -> Prop [ctor prec 20 gather (E e)] .
+  op _\/_ : Prop Prop -> Prop [ctor prec 30 gather (E e)] .
+  op _->_ : Prop Prop -> Prop [ctor prec 40 gather (e E)] .
+endfm
+
+*** "parse" reads an expression without computing anything.
+parse ~ p /\ q \/ r -> p -> q .
+
+*** This setting shows all the brackets:
+set print with parentheses on .
+parse ~ p /\ q \/ r -> p -> q .
+set print with parentheses off .
+
+*** 3. Nothing at all as notation
+
+***(
+  An operator may even be only holes. __ puts two things next to each other,
+  so that a sentence can be data.
+)
+
+fmod SENTENCE is
+  sorts Word Sentence .
+  subsort Word < Sentence .
+  ops the a cat dog followed chased was by : -> Word [ctor] .
+  op __ : Sentence Sentence -> Sentence [ctor assoc] .
+  op passive : Sentence -> Sentence .
+  vars D1 D2 N1 N2 V : Word .
+
+  eq passive(D1 N1 V D2 N2) = D2 N2 was V by D1 N1 .
+endfm
+
+red passive(the cat chased a dog) .
+red passive(a dog followed the cat) .
+
+*** 4. When it can't be read
+
+***(
+  Expressions that don't fit the grammar are errors, and Maude says where
+  it got stuck. Remove the three stars to see one:
+)
+
+*** red the cat the .
+
+*** The usual mistake is a missing space. Names run on until a space or a
+*** bracket, so a+b is one name and a + b is a sum. For the same reason a
+*** command ends with " ." and not with ".".
+
+red in NAT : 1 + 2 .

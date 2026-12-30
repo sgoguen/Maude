@@ -73,10 +73,13 @@ def toBytes (s : String) : ByteArray :=
 def fromBytes (b : ByteArray) : String :=
   b.foldl (fun s c => s.push (Char.ofNat c.toNat)) ""
 
+/-- Whether `say` breaks long lines. -/
+initialize wrapLines : IO.Ref Bool ← IO.mkRef true
+
 /-- Print text to standard output, with long lines broken. -/
 def say (s : String) : IO Unit := do
   let out ← IO.getStdout
-  out.write (toBytes (Wrap.text s))
+  out.write (toBytes (if ← wrapLines.get then Wrap.text s else s))
 
 /-! ### Terms -/
 

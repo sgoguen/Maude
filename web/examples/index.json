@@ -1,0 +1,27 @@
+[
+  {"group": "Start here", "files": [
+    ["tour", "Learn Maude in Y minutes"]]},
+  {"group": "Lessons", "files": [
+    ["01-equations", "1. Programs made of equations"],
+    ["02-notation", "2. Your own notation"],
+    ["03-sorts", "3. Sorts"],
+    ["04-matching", "4. Matching: lists, bags, sets"],
+    ["05-conditions", "5. Conditions and laziness"],
+    ["06-data", "6. Built-in data"],
+    ["07-generic", "7. Generic modules"],
+    ["08-rules", "8. Rules: things that happen"],
+    ["09-search", "9. Search: every future"],
+    ["10-objects", "10. Objects and messages"],
+    ["11-model-checking", "11. Model checking"],
+    ["12-strategies", "12. Strategies"],
+    ["13-beyond", "13. What else Maude can do"]]},
+  {"group": "Programs", "files": [
+    ["river", "Wolf, goat and cabbage"],
+    ["queens", "Queens on a chessboard"],
+    ["logic", "Logic puzzles"],
+    ["calculus", "Calculus homework"],
+    ["combinators", "The smallest language"],
+    ["language", "A language with threads"],
+    ["philosophers", "Dining philosophers"],
+    ["protocol", "Breaking a security protocol"]]}
+]

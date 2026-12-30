@@ -1,0 +1,118 @@
+***(
+  Lesson 10. Objects and messages
+
+  Independent things that send each other messages: phones, servers, bank
+  accounts. In Maude this needs nothing new. A system is a bag
+  of objects and messages, and a rule says what happens when some of them meet.
+)
+
+*** 1. The notation
+
+***(
+  The library module CONFIGURATION defines the bag. In it, an object is written
+
+      < name : Class | attribute, attribute >
+
+  and a message is anything of the sort Msg. You add your own names,
+  classes, attributes and messages.
+)
+
+mod BANK is
+  including CONFIGURATION .
+  protecting QID .
+  protecting INT .
+  subsort Qid < Oid .                         *** 'ann is a name for an object
+  op Account : -> Cid [ctor] .                *** Cid: class identifier
+  op balance :_ : Int -> Attribute [ctor gather (&)] .
+
+  ops credit debit : Oid Nat -> Msg [ctor] .
+  op from_to_transfer_ : Oid Oid Nat -> Msg [ctor] .
+
+  vars A B : Oid .
+  vars N M : Nat .
+  var K : Int .
+
+  *** A message and its object meet. The message is used up.
+  rl [credit] : credit(A, M) < A : Account | balance : K >
+             => < A : Account | balance : (K + M) > .
+
+  crl [debit] : debit(A, M) < A : Account | balance : K >
+             => < A : Account | balance : (K - M) > if K >= M .
+
+  *** Two objects and a message at once: nobody can see a state in between.
+  crl [transfer] : (from A to B transfer M)
+                   < A : Account | balance : K >
+                   < B : Account | balance : N >
+                => < A : Account | balance : (K - M) >
+                   < B : Account | balance : (N + M) > if K >= M .
+endm
+
+rewrite < 'ann : Account | balance : 100 >
+        < 'bob : Account | balance : 50 >
+        (from 'ann to 'bob transfer 70)
+        credit('ann, 5) .
+
+*** 2. Messages arrive in any order
+
+*** Ann has 100. Three messages are on their way. How can it end?
+search < 'ann : Account | balance : 100 >
+       debit('ann, 80) debit('ann, 60) credit('ann, 30)
+  =>! C:Configuration .
+
+*** Can the balance get below zero?
+search < 'ann : Account | balance : 100 >
+       debit('ann, 80) debit('ann, 60) credit('ann, 30)
+  =>* < 'ann : Account | balance : K:Int > C:Configuration such that K:Int < 0 .
+
+*** 3. Objects that answer
+
+***(
+  A client asks a server and waits. Objects can also be made and removed by
+  rules. Just write them on the right side only, or on the left side only.
+)
+
+mod SHOP is
+  including CONFIGURATION .
+  protecting QID .
+  protecting NAT .
+  subsort Qid < Oid .
+  ops Client Server : -> Cid [ctor] .
+  op has :_ : Nat -> Attribute [ctor gather (&)] .
+  op stock :_ : Nat -> Attribute [ctor gather (&)] .
+  op state :_ : Mode -> Attribute [ctor gather (&)] .
+  sort Mode .
+  ops wants waiting happy unlucky : -> Mode [ctor] .
+  op to_from_order : Oid Oid -> Msg [ctor] .
+  op to_goods : Oid -> Msg [ctor] .
+  op to_sorry : Oid -> Msg [ctor] .
+  vars C S : Oid .
+  var N : Nat .
+
+  rl [ask]     : < C : Client | state : wants > < S : Server | stock : N >
+              => < C : Client | state : waiting > < S : Server | stock : N >
+                 (to S from C order) .
+  rl [sell]    : (to S from C order) < S : Server | stock : s N >
+              => < S : Server | stock : N > (to C goods) .
+  rl [refuse]  : (to S from C order) < S : Server | stock : 0 >
+              => < S : Server | stock : 0 > (to C sorry) .
+  rl [get]     : (to C goods) < C : Client | state : waiting >
+              => < C : Client | state : happy > .
+  rl [give-up] : (to C sorry) < C : Client | state : waiting >
+              => < C : Client | state : unlucky > .
+endm
+
+*** One thing in stock and two customers.
+rewrite < 'shop : Server | stock : 1 >
+        < 'ann : Client | state : wants >
+        < 'bob : Client | state : wants > .
+
+*** Either of them can be the lucky one, but never both:
+search < 'shop : Server | stock : 1 >
+       < 'ann : Client | state : wants >
+       < 'bob : Client | state : wants > =>! C:Configuration .
+
+***(
+  Full Maude has more comfort for this: "omod" modules with class
+  declarations and inheritance. This browser version doesn't, but the
+  meaning is what you see here.
+)

@@ -1,0 +1,195 @@
+***(
+  Learn Maude in Y minutes
+
+  Most languages are lists of instructions, or functions that call
+  functions. A Maude program is neither. You
+
+    1. invent some notation,
+    2. say which expressions are EQUAL (equations), and
+    3. say which expressions can BECOME others (rules).
+
+  Running a program means replacing pieces of an expression, over and over.
+  That's called rewriting, and it's all there is. The surprise is how
+  much falls out of it: with equations you get a programming language, and
+  with rules you also get a tool that explores every possible future of a
+  system and tells you whether something bad can happen.
+
+  This page is live. Results appear beside each command as you type. Put
+  the cursor on a command to see how Maude got there. Change anything.
+)
+
+*** This is a comment. So is a line that starts with three dashes.
+--- Like this one.
+***( And this is
+     a longer one. )
+
+*** 1. Calculating
+
+*** "reduce" (or "red") simplifies an expression until nothing more applies.
+*** Every command ends with a space and a period. The space matters!
+
+reduce 2 + 3 * 4 .
+red 2 ^ 200 .                       *** whole numbers have no size limit
+red 7 quo 2 .                       *** quotient of whole numbers
+red 1/3 + 1/6 .                     *** exact fractions
+red "Mau" + "de" .                  *** strings
+red length("rewriting") > 5 .       *** true or false
+red 10 divides 1000 and not (3 == 4) .
+red if 2 < 1 then "odd" else "fine" fi .
+
+*** The word after "result" in the panel is a sort, Maude's word for type.
+
+*** 2. Inventing notation
+
+*** Nothing in this module is built in, except the words Maude uses to
+*** describe modules. We make up traffic lights from thin air.
+
+fmod LIGHT is                       *** fmod: a functional module
+  sort Light .                      *** a new type of thing
+  ops red yellow green : -> Light [ctor] .
+  op next : Light -> Light .        *** takes a Light, gives a Light
+  eq next(green) = yellow .         *** eq: these two are the same thing
+  eq next(yellow) = red .
+  eq next(red) = green .
+endfm
+
+red next(green) .
+red next(next(next(green))) .
+
+*** "ctor" marks constructors: the plain data that is left at the end.
+*** "next" is not data. It's always replaced, using the equations.
+
+*** 3. Data and recursion
+
+*** Underscores show where arguments go, so an operator can look like
+*** anything. Here _;_ joins a number to a list and |_| is the length.
+
+fmod NUMBERS is
+  protecting NAT .                  *** import the natural numbers
+  sort List .
+  op nil : -> List [ctor] .
+  op _;_ : Nat List -> List [ctor] .
+  op |_| : List -> Nat .
+  op sum : List -> Nat .
+  op _++_ : List List -> List .
+
+  vars N : Nat .                    *** a variable stands for any Nat
+  vars L M : List .
+
+  eq | nil | = 0 .
+  eq | N ; L | = 1 + | L | .
+  eq sum(nil) = 0 .
+  eq sum(N ; L) = N + sum(L) .
+  eq nil ++ M = M .
+  eq (N ; L) ++ M = N ; (L ++ M) .
+endfm
+
+red | 5 ; 6 ; 7 ; nil | .
+red sum(5 ; 6 ; 7 ; nil) .
+red (1 ; 2 ; nil) ++ (3 ; nil) .
+
+*** An unfinished answer is fine too. X:List is a variable made on the spot.
+*** Maude does what it can and leaves the rest standing.
+red sum(1 ; 2 ; X:List) .
+
+*** 4. Letting Maude rearrange things
+
+*** This is where Maude stops looking like other languages. If you tell it
+*** that an operator is associative and commutative, it no longer sees
+*** order or brackets. A list with both properties is a bag, and
+*** a pattern can pick things out of a bag wherever they are.
+
+fmod BAG is
+  sorts Item Bag .
+  subsort Item < Bag .              *** one item already is a bag
+  ops apple pear plum : -> Item [ctor] .
+  op empty : -> Bag [ctor] .
+  op __ : Bag Bag -> Bag [ctor assoc comm id: empty] .  *** side by side
+
+  op hasPair : Bag -> Bool .
+  var I : Item .
+  var B : Bag .
+  eq hasPair(I I B) = true .     *** two the same, anywhere
+  eq hasPair(B) = false [owise] .   *** owise: otherwise
+endfm
+
+red apple pear plum apple == pear apple apple plum .
+red hasPair(apple pear plum) .
+red hasPair(plum pear apple pear) .
+
+*** "match" shows every way a pattern fits.
+match I:Item B:Bag <=? apple pear plum .
+
+*** 5. Rules: when things change
+
+*** An equation says two things are the same. A rule says one thing can
+*** turn into another. It goes one way, and it may have rivals.
+
+mod VENDING is                      *** mod: a system module, may have rules
+  sorts Thing State .
+  subsort Thing < State .
+  ops $ q : -> Thing [ctor] .       *** a dollar, a quarter
+  ops cake coffee : -> Thing [ctor] .
+  op __ : State State -> State [ctor assoc comm] .
+
+  rl [buy-cake]   : $ => cake .
+  rl [buy-coffee] : $ => coffee q .
+  rl [change]     : q q q q => $ .
+endm
+
+*** "rewrite" follows one possible story until nothing can happen.
+rewrite $ $ $ .
+
+*** "search" follows all of them. Can 4 dollars become 5 coffees?
+search $ $ $ $ =>* coffee coffee coffee coffee coffee S:State .
+
+*** Can 3 dollars become 2 cakes and 2 coffees? Never, and that's a proof:
+*** every state that can be reached has been looked at.
+search $ $ $ =>* cake cake coffee coffee S:State .
+
+*** What can we end up with? =>! means states where nothing more can happen.
+search $ $ =>! S:State .
+
+*** 6. Finding bugs
+
+*** Two people edit the same number. Each one reads it, adds one, and
+*** writes it back. What could go wrong?
+
+mod COUNTER-BUG is
+  protecting NAT .
+  sorts Person System .
+  op idle : -> Person [ctor] .
+  op holding : Nat -> Person [ctor] .
+  op done : -> Person [ctor] .
+  op _|_|_ : Person Nat Person -> System [ctor] . *** left, the number, right
+  vars N M : Nat .
+  vars P Q : Person .
+
+  rl [left-reads]   : idle | N | Q => holding(N) | N | Q .
+  rl [left-writes]  : holding(M) | N | Q => done | M + 1 | Q .
+  rl [right-reads]  : P | N | idle => P | N | holding(N) .
+  rl [right-writes] : P | N | holding(M) => P | M + 1 | done .
+endm
+
+*** Running it once looks fine: they both add one, and we get 2.
+rewrite idle | 0 | idle .
+
+*** Searching finds the two endings. In one of them an update is lost.
+search idle | 0 | idle =>! done | N:Nat | done .
+
+*** Ask for the bad ending only, and the panel shows the steps that lead
+*** to it. This is what Maude is for.
+search [1] idle | 0 | idle =>! done | N:Nat | done such that N:Nat < 2 .
+
+***(
+  7. Where to go next
+
+  The lessons in the menu take these ideas one at a time:
+
+    equations, notation, sorts, matching, conditions, built-in data, generic
+    modules, rules, search, objects and messages, model checking, strategies
+
+  After those come larger programs: puzzles, a small programming language,
+  hungry philosophers, and a famous security protocol with a hole in it that
+  went unnoticed for 17 years. Maude finds it in one command.
+)
