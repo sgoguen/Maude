@@ -47,8 +47,8 @@ structure Eng where
   hook : Option (Event → Term → Subst → Term → IO Unit) := none
 
 /-- Set by `Maude/ModelCheck.lean`. -/
-initialize modelCheckHook : IO.Ref (Eng → Term → IO (Option Term)) ←
-  IO.mkRef fun _ _ => pure none
+initialize modelCheckHook : IO.Ref (Eng → Term → IO (Except Term Term)) ←
+  IO.mkRef fun _ t => pure (.error t)
 
 /-- What an extension match left over. -/
 inductive Ext where
@@ -905,7 +905,14 @@ partial def truth (e : Eng) (t : Term) : Option Bool :=
 partial def step (e : Eng) (t : Term) (noOwise : Bool := false) : IO (Option State) := do
   let o := match t with | .app o .. => o | .iter o .. => o | _ => 0
   let info := e.g.op o
-  if info.special != .none then
+  if info.special matches .modelCheck then
+    match ← (← modelCheckHook.get) e t with
+    | .ok r =>
+      if let some h := e.hook then h .builtinEq t #[] r
+      count e.cnt.eq
+      return some (.red r)
+    | .error t' => if t' != t then return some (.strat t' [])
+  else if info.special != .none then
     if let some r ← e.builtin o info t then
       if let some h := e.hook then h .builtinEq t #[] r
       count e.cnt.eq
@@ -955,7 +962,6 @@ partial def builtin (e : Eng) (o : OpId) (info : OpInfo) (t : Term) : IO (Option
   | .random, .app _ as _ _ _ => match e.g.natOf? as[0]! with
     | some n => return e.g.natTerm (← randomAt n)
     | none => return none
-  | .modelCheck, t => (← modelCheckHook.get) e t
   | sp, .app _ as _ _ _ => return Builtin.apply e.g o sp as
   | _, _ => return none
 

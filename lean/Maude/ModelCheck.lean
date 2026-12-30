@@ -128,10 +128,17 @@ def plainSpace (e : Eng) (init : Term) : IO Space := do
              | none => .deadlock }
 
 /-- Set by `Maude/Strat.lean`: a state space under the control of a strategy. -/
-initialize strategySpaceHook : IO.Ref (Eng → Term → String → List String → Bool → IO (Option Space)) ←
-  IO.mkRef fun _ _ _ _ _ => pure none
+initialize strategySpaceHook : IO.Ref (Eng → Term → String → List String → Bool → Bool → IO (Option Space)) ←
+  IO.mkRef fun _ _ _ _ _ _ => pure none
 
-def modelCheck (e : Eng) (t : Term) : IO (Option Term) := do
+/-- The result, or the term with a reduced formula if there is something
+    wrong with it.  The arguments have not been evaluated. -/
+def modelCheck (e : Eng) (t : Term) : IO (Except Term Term) := do
+  let formula ← IO.mkRef t
+  match ← go formula with
+  | some r => return .ok r
+  | none => return .error (← formula.get)
+where go (formula : IO.Ref Term) : IO (Option Term) := do
   let .app o as _ _ _ := t | return none
   if as.size != 3 then return none
   let g := e.g
@@ -148,7 +155,9 @@ def modelCheck (e : Eng) (t : Term) : IO (Option Term) := do
     | none => fail s!"modelCheck: no constant {n}"
   -- the negated formula; its rewrites count only if it can be used
   let before ← e.cost
-  let nf ← e.reduce (g.mkApp neg #[as[1]!])
+  let nf ← e.reduce as[1]!
+  formula.set (g.mkApp o #[as[0]!, nf, as[2]!])
+  let nf ← e.reduce (g.mkApp neg #[nf])
   let negCost := (← e.cost).sub before
   e.setCost before
   let opts ← e.reduce as[2]!
@@ -177,12 +186,16 @@ def modelCheck (e : Eng) (t : Term) : IO (Option Term) := do
   if strat.isNone then
     if full then IO.eprintln "Advisory: full-matchrew does not make sense when no strategy is given to control rewriting."
     if !opaques.isEmpty then IO.eprintln "Advisory: opaque does not make sense when no strategy is given to control rewriting."
-  let space? ← match strat with
-    | none => some <$> plainSpace e as[0]!
-    | some s => (← strategySpaceHook.get) e as[0]! s opaques full
-  let some space := space? | return none
   let some (top, f, props) := l.build nf #[] #[]
     | IO.eprintln "Advisory: negated LTL formula did not reduce to a valid negative normal form."
+      return none
+  let before ← e.cost
+  let init ← e.reduce as[0]!
+  let space? ← match strat with
+    | none => some <$> plainSpace e init
+    | some s => (← strategySpaceHook.get) e init s opaques full (init != as[0]!)
+  let some space := space?
+    | e.setCost before
       return none
   e.charge negCost
   let holds (s p : Nat) : IO Bool := do

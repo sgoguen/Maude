@@ -752,7 +752,10 @@ partial def evalMod (e : ModExpr) : IO String := do
     if (← db.get).mods.contains name then return name
     let ms ← ns.mapM getMod
     let bound := ms.foldl (fun b m => mergeParams b (m.params ++ m.bound)) #[]
-    let key := if ms.all fun m => m.key == "fmod" || m.key == "fth" then "fmod" else "mod"
+    -- the most general kind among the parts; one theory makes a theory
+    let pre := if ms.any (fun m => m.key.startsWith "s") then "s"
+      else if ms.all fun m => m.key == "fmod" || m.key == "fth" then "f" else ""
+    let key := pre ++ if ms.any Mod.isTheory then "th" else "mod"
     store { name, key, bound, imports := ns.map fun n => ("including", .name n) }
   | .par x t =>
     let tn ← evalMod t
@@ -845,15 +848,15 @@ partial def paramMorph (ps : Array (String × ModExpr)) (args : Array ViewExpr) 
       strats := strats ++ w.strats
       let vm : Morph := { ops := w.ops }
       for o in tops do
-        let ty := typeSet g o.dom o.rng
-        let ty := ty.map fun ss => ss.map copy.sort
+        let ty := if o.attrs.poly.isSome then none else
+          some ((typeSet g o.dom o.rng).map fun ss => ss.map copy.sort)
         let name := match copy.ops.find? (·.name == o.name) with
           | some c => if o.dom.isEmpty && o.attrs.pconst then c.to else o.name
           | none => o.name
         let fix (n : String) := match tcopy.ops.find? (·.name == n) with | some c => c.to | none => n
         match vm.find o.name o.dom o.rng with
-        | some m => ops := ops.push { m with name, type := some ty, to := fix m.to, term := m.term.map fun (vs, u) => (vs, tcopy.term u) }
-        | none => if name != o.name || fix o.name != o.name then ops := ops.push { name, type := some ty, to := fix o.name }
+        | some m => ops := ops.push { m with name, type := ty, to := fix m.to, term := m.term.map fun (vs, u) => (vs, tcopy.term u) }
+        | none => if name != o.name || fix o.name != o.name then ops := ops.push { name, type := ty, to := fix o.name }
       subs := subs.push { name := x, arg := v.str, stays := toTheory }
       if toTheory then params := params.push (x, w.target)
       else targets := targets.push w.target
@@ -890,7 +893,7 @@ partial def evalView (v : ViewExpr) : IO View := do
     let vm : Morph := { ops := w.ops }
     let implicit := (← theoryParts (← evalMod w.source)).2.filterMap fun o =>
       if (vm.find o.name o.dom o.rng).isSome then none else
-      let m : OpMap := { name := o.name, to := o.name, type := some (typeSet g o.dom o.rng) }
+      let m : OpMap := { name := o.name, to := o.name, type := if o.attrs.poly.isSome then none else some (typeSet g o.dom o.rng) }
       let m' := through m
       if m'.to == m.to && m'.term.isNone then none else some m'
     let r : View := { w with

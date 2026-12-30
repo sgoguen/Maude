@@ -418,7 +418,8 @@ partial def runSpace (r : Repl) (j : SearchJob) (tbl : STable) (s : CS) (opaques
   e.clear
   let start ← IO.monoMsNow
   let x ← Exec.make e tbl true opaques
-  let _ ← x.begin (← e.reduce j.init) s
+  let t ← e.reduce j.init
+  let _ ← x.begin t s (t != j.init)
   let st ← IO.mkRef ({} : SearchState)
   let found ← IO.mkRef 0
   let base ← IO.mkRef (0, 0, 0)

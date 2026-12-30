@@ -203,6 +203,8 @@ def buildOps (g : Sig) (decls : Array OpDecl) : Except String Sig := do
         let before := s.takeWhile (· == 0)
         o := { o with strat := if s.isEmpty then none else if before.size == s.size then some #[0]
           else if before.isEmpty then none else some #[0, 1, 2, 0] }
+    -- the model checker evaluates its arguments itself
+    if o.special matches .modelCheck then o := { o with strat := some #[0] }
     match o.special with
     | .sortTest s => o := { o with pieces := #[.hole, .tok "::", .tok g.sorts[s]!.name], prec := 41, gather := #[41] }
     | _ => o := finishSyntax g o a.prec a.gather

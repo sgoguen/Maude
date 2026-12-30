@@ -1035,8 +1035,11 @@ def make (e : Eng) (tbl : STable) (graph : Bool) (opaques : List String := []) (
            out := ← IO.mkRef #[], sol := ← IO.mkRef none, gs := ← IO.mkRef {}, opaques, selfLoops }
 
 /-- Start from a reduced term; the state graph gets its first state. -/
-def begin (x : Exec) (t : Term) (s : CS) : IO Proc := do
-  let dag ← x.insert t
+def begin (x : Exec) (t : Term) (s : CS) (fresh : Bool := false) : IO Proc := do
+  -- C++ Maude enters the first term before it is reduced, and so does not
+  -- recognize it when it comes back
+  if fresh then x.dags.modify fun (a, m) => (a.push t, m)
+  let dag ← if fresh then pure 0 else x.insert t
   let stack ← x.push 0 s
   x.upd 0 ({ · with slaves := 1 })
   let p : Proc := { owner := 0, kind := .dec dag stack }
@@ -1071,7 +1074,7 @@ end Exec
 /-- Strategies of the module that is in use; set by the command loop. -/
 initialize currentTable : IO.Ref (Option STable) ← IO.mkRef none
 
-def strategySpace (e : Eng) (t : Term) (name : String) (opaques : List String) (full : Bool) : IO (Option Space) := do
+def strategySpace (e : Eng) (t : Term) (name : String) (opaques : List String) (full fresh : Bool) : IO (Option Space) := do
   let some tbl ← currentTable.get | return none
   let cands := tbl.f.strats.filter (·.name == name)
   if cands.isEmpty then
@@ -1080,10 +1083,13 @@ def strategySpace (e : Eng) (t : Term) (name : String) (opaques : List String) (
   let some d := cands.find? (·.dom.isEmpty)
     | IO.eprintln "Warning: the strategy given to modelCheck must not have parameters."
       return none
-  if full then IO.eprintln "Advisory: full-matchrew is not supported; subterms are rewritten one after the other."
+  if full then
+    -- the other treatment of `matchrew` could miss counterexamples
+    IO.eprintln "Warning: full-matchrew is not part of this version."
+    return none
   let s ← tbl.compile #[] (.call d.name #[] #[])
   let x ← Exec.make e tbl true opaques true
-  let _ ← x.begin t s
+  let _ ← x.begin t s fresh
   let state (i : Nat) : IO Sub := do x.sub (← x.gs.get).seen[i]!
   return some { next := x.nextState
                 term := fun i => do x.term (← state i).complete
