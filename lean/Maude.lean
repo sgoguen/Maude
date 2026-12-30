@@ -9,4 +9,6 @@ import Maude.Build
 import Maude.Module
 import Maude.Print
 import Maude.Search
+import Maude.Buchi
+import Maude.ModelCheck
 import Maude.Repl

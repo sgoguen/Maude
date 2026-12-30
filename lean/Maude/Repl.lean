@@ -1,7 +1,7 @@
 /-
   Commands and the read-eval-print loop.
 -/
-import Maude.Search
+import Maude.ModelCheck
 
 namespace Maude
 

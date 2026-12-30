@@ -53,6 +53,59 @@ def Eng.start (e : Eng) (t : Term) : IO Term := do
   let (r, _) := Sig.compileRhs (e.g.normalize (slotIn vs) t)
   e.evalNew r vs (← IO.mkRef {})
 
+/-- Numbers of rewrites of each kind. -/
+structure Cost where
+  eq : Nat := 0
+  rl : Nat := 0
+  mb : Nat := 0
+  deriving Inhabited
+
+def Cost.sub (a b : Cost) : Cost := ⟨a.eq - b.eq, a.rl - b.rl, a.mb - b.mb⟩
+
+/-- Results of a search, each with what it cost to get from the one before
+    to it, and the cost of finding out that there are no more. -/
+structure Stream (α : Type) where
+  items : Array (α × Cost) := #[]
+  tail : Cost := {}
+  deriving Inhabited
+
+namespace Eng
+
+def cost (e : Eng) : IO Cost := return ⟨← e.cnt.eq.get, ← e.cnt.rl.get, ← e.cnt.mb.get⟩
+
+def setCost (e : Eng) (c : Cost) : IO Unit := do
+  e.cnt.eq.set c.eq
+  e.cnt.rl.set c.rl
+  e.cnt.mb.set c.mb
+
+def charge (e : Eng) (c : Cost) : IO Unit := do
+  e.cnt.eq.modify (· + c.eq)
+  e.cnt.rl.modify (· + c.rl)
+  e.cnt.mb.modify (· + c.mb)
+
+/-- Run a search to the end, without counting its rewrites yet. -/
+def collect {α : Type} (e : Eng) (run : (α → IO (Option Unit)) → IO (Option Unit)) : IO (Stream α) := do
+  let start ← e.cost
+  let last ← IO.mkRef start
+  let items ← IO.mkRef (#[] : Array (α × Cost))
+  let _ ← run fun a => do
+    let now ← e.cost
+    items.modify (·.push (a, now.sub (← last.get)))
+    last.set now
+    return none
+  let tail := (← e.cost).sub (← last.get)
+  e.setCost start
+  return { items := ← items.get, tail }
+
+end Eng
+
+/-- How one state leads to another. -/
+inductive TransLabel where
+  | rule (name : String) | unlabeled | deadlock | solution
+  /-- an opaque strategy -/
+  | strat (name : String)
+  deriving Inhabited, BEq
+
 inductive SearchType where | one | plus | star | bang | hash
   deriving Inhabited, BEq
 
