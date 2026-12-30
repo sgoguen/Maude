@@ -926,7 +926,7 @@ partial def step (r : Repl) (src : Reader) (lazy : Bool := false) : IO (Option T
     let ts ← collect #[t] fun l t => moduleEnds.contains t.s && (l.s.endsWith "." || l.s == "is")
     let name := (ts[1]?.map (·.s)).getD ""
     if r.strict && !(ts.back?.any fun t => moduleEnds.contains t.s) then
-      guarded t.line (fail s!"module {name} does not end: `{"end" ++ k}` is missing")
+      guarded t.line (fail s!"module {name} does not end: `{("end" ++ k).replace "mod" "m"}` is missing")
       return some t
     let old := (← db.get).mods.contains name || (← db.get).pending.contains name
     if old && !lazy then

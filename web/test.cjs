@@ -48,7 +48,15 @@ process.on("unhandledRejection", (e) => { console.error(String(e?.stack || e)); 
     const t0 = Date.now(), problems = [], items = [];
     call("w_source", "number", f.text);
     for (let s; (s = call("w_step", "string")); ) items.push(JSON.parse(s));
-    let text = "", slow = 0;
+    // cut the document short, put the rest back: the answers must be the same
+    const lines = f.text.split("\n"), rest = () => { const a = []; for (let s; (s = call("w_step", "string")); ) a.push(s); return a; };
+    call("w_source", "number", f.text); const fresh = rest().join("\n");
+    for (const part of [0.3, 0.6, 0.9]) {
+      call("w_source", "number", lines.slice(0, Math.floor(lines.length * part)).join("\n")); rest();
+      call("w_source", "number", f.text);
+      if (rest().join("\n") !== fresh) problems.push(`other answers after an edit at ${part * 100}%`);
+    }
+    let text = "";
     for (const item of items) {
       const v = Output.parse(item);
       for (const e of v.errors) problems.push(`line ${e.line}: ${e.text}`);

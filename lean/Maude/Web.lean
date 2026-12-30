@@ -159,7 +159,9 @@ def setSource (src : String) : IO UInt32 := do
   let lines := ((fromBytes src.toUTF8).splitOn "\n").toArray
   let mut same := 0
   while same < lines.size && same < s.lines.size && lines[same]! == s.lines[same]! do same := same + 1
-  let mut keep := s.snaps.takeWhile (·.stop ≤ same)
+  -- the last item may have ended only because the text did
+  let whole := lines.size == s.lines.size && same == lines.size
+  let mut keep := s.snaps.takeWhile fun k => k.stop ≤ same && (whole || k.stop < s.lines.size)
   if keep.size < s.snaps.size then
     while keep.back?.any fun k => goesOn k.key do keep := keep.pop
   let st := (keep.back?.map (·.state)).getD s.base
