@@ -115,13 +115,13 @@ def unescape (s : String) : String := .mk (go s.toList)
 where
   go : List Char → List Char
     | [] => []
-    | '\\' :: a :: b :: c :: cs =>
-      if oct a && oct b && oct c then .ofNat (((a.toNat-48)*64 + (b.toNat-48)*8 + (c.toNat-48)) % 256) :: go cs
-      else if oct a && oct b then .ofNat ((a.toNat-48)*8 + (b.toNat-48)) :: go (c :: cs)
-      else if oct a then .ofNat (a.toNat-48) :: go (b :: c :: cs)
-      else esc a :: go (b :: c :: cs)
-    | '\\' :: a :: cs => (if oct a then .ofNat (a.toNat-48) else esc a) :: go cs
+    | '\\' :: a :: cs => if oct a then num 2 (a.toNat - 48) cs else esc a :: go cs
     | c :: cs => c :: go cs
+  /-- up to `n` more octal digits -/
+  num (n v : Nat) : List Char → List Char
+    | [] => [.ofNat (v % 256)]
+    | c :: cs => if n > 0 && oct c then num (n-1) (v*8 + (c.toNat-48)) cs
+        else .ofNat (v % 256) :: (if c == '\\' then go (c :: cs) else c :: go cs)
   oct (c : Char) : Bool := '0' ≤ c && c ≤ '7'
   esc : Char → Char
     | 'n' => '\n' | 't' => '\t' | 'r' => '\r' | 'a' => .ofNat 7 | 'b' => .ofNat 8

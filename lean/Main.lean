@@ -27,7 +27,7 @@ def main (args : List String) : IO UInt32 := do
     return ← child.wait
   let files := args.filter fun a => !a.startsWith "-"
   let lib ← libraryPath
-  let interactive := args.contains "-interactive"
+  let interactive := args.contains "-interactive" || (← (← IO.getStdin).isTty)
   let r : Repl := { w := ← IO.mkRef {}, lib, interactive }
   if !args.contains "-no-prelude" then
     match ← r.findFile "." "prelude" with

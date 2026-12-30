@@ -647,6 +647,8 @@ partial def getMod (n : String) : IO Mod := do
   | some m => return m
   | none => match d.pending.get? n with
     | some (ts, auto) =>
+      if ["META-MODULE", "META-VIEW", "META-LEVEL", "LOOP-MODE"].contains n then
+        fail s!"module {n} needs the metalevel, which is not part of this version"
       db.modify fun d => { d with pending := d.pending.erase n }
       declare ts auto
       match (← db.get).mods.get? n with

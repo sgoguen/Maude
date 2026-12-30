@@ -139,27 +139,28 @@ partial def exprVars (s : RStrat) (acc : Array Term) : Array Term :=
   | .rew _ p cs us => us.foldl (fun acc (_, s) => exprVars s acc) (frags cs (p.vars acc))
   | _ => acc
 
+/-- All terms of a strategy. -/
+partial def termsOf (s : PStrat) : Array PTerm :=
+  let frags (cs : Array PFrag) : Array PTerm := cs.flatMap fun c => match c with
+    | .eq a b | .assign a b | .rew a b => #[a, b]
+    | .sort t _ => #[t]
+  match s with
+  | .app _ _ σ ss => σ.flatMap (fun (a, b) => #[a, b]) ++ ss.flatMap termsOf
+  | .call _ _ as => as
+  | .one s | .iter s _ => termsOf s
+  | .seq ss | .union ss | .branch _ ss => ss.flatMap termsOf
+  | .test _ p cs => #[p] ++ frags cs
+  | .rew _ p cs us => #[p] ++ frags cs ++ us.flatMap fun (x, s) => #[x] ++ termsOf s
+  | _ => #[]
+
 def rawStrat (g : Sig) (codes : Std.HashMap String Nat) (s : PStrat) : Except String RStrat := do
-  let nf := g.normalize (fun _ => 0)
-  let term (t : PTerm) : Except String Term := nf <$> g.toTerm codes t
+  let term (t : PTerm) : Except String Term := g.normalize (fun _ => 0) <$> g.toTerm codes t
   -- report bad terms first, then map
-  let bad := ref s
-  for t in bad do let _ ← term t
+  for t in termsOf s do let _ ← term t
   let term! (t : PTerm) : Term := match term t with | .ok t => t | .error _ => default
   return s.map term! (fun c => match c with
     | .eq a b => .eq (term! a) (term! b) | .assign a b => .assign (term! a) (term! b)
     | .rew a b => .rew (term! a) (term! b) | .sort t s => .sort (term! t) ((g.sort? s).getD 0))
-where
-  frags (cs : Array PFrag) : List PTerm := cs.toList.flatMap fun c => match c with
-    | .eq a b | .assign a b | .rew a b => [a, b] | .sort t _ => [t]
-  ref (s : PStrat) : List PTerm := go s
-  go : PStrat → List PTerm
-    | .app _ _ σ ss => σ.toList.flatMap (fun (a, b) => [a, b]) ++ ss.toList.attach.flatMap (fun ⟨s, _⟩ => go s)
-    | .call _ _ as => as.toList
-    | .test _ p cs => p :: frags cs
-    | .rew _ p cs _ => p :: frags cs
-    | _ => []
-  decreasing_by all_goals simp_wf; all_goals (try simp at *); all_goals sorry
 
 /-- Text of a definition. -/
 def showDef (p : Printer) (codes : Std.HashMap String Nat) (d : PDef) : Except String String := do
