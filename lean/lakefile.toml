@@ -1,0 +1,10 @@
+name = "maude"
+version = "0.1.0"
+defaultTargets = ["maude"]
+
+[[lean_lib]]
+name = "Maude"
+
+[[lean_exe]]
+name = "maude"
+root = "Main"
