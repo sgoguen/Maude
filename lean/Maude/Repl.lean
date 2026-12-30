@@ -1,0 +1,674 @@
+/-
+  Commands and the read-eval-print loop.
+-/
+import Maude.Search
+
+namespace Maude
+
+/-- Where tokens come from. -/
+structure Reader where
+  line : IO (Option String)
+  st : IO.Ref (LexState × Array Tok × Nat)
+  /-- directory of the file, for `load` -/
+  dir : System.FilePath := "."
+  file : String := "<standard input>"
+
+namespace Reader
+
+/-- Next token; reads a line only when it has to. -/
+partial def next (r : Reader) : IO (Option Tok) := do
+  let (ls, ts, i) ← r.st.get
+  if i < ts.size then
+    r.st.set (ls, ts, i+1)
+    return ts[i]!
+  match ← r.line with
+  | none => return none
+  | some l =>
+    let (ts, ls) := lexLine ls l
+    for t in ts do internTok t
+    r.st.set (ls, ts, 0)
+    r.next
+
+def make (line : IO (Option String)) (dir : System.FilePath) (file : String) : IO Reader :=
+  return { line, dir, file, st := ← IO.mkRef ({}, #[], 0) }
+
+def ofFile (p : System.FilePath) : IO Reader := do
+  let lines := ((fromBytes (← IO.FS.readBinFile p)).splitOn "\n").toArray
+  let n ← IO.mkRef 0
+  make (do let i ← n.modifyGet fun i => (i, i+1); return lines[i]?) (p.parent.getD ".") p.toString
+
+end Reader
+
+inductive Saved where
+  | none
+  | rew (e : Eng) (f : Flat) (t : Term) (frew : Option Nat)
+  /-- continue by running again and skipping what was shown -/
+  | again (run : Nat → Option Nat → IO Unit) (shown : Nat)
+
+structure Flags where
+  timing : Bool := true
+  stats : Bool := true
+  command : Bool := true
+  breakdown : Bool := false
+  trace : Bool := false
+  clearRules : Bool := true
+  print : PrintOpts := {}
+  deriving Inhabited
+
+structure World where
+  flags : Flags := {}
+  engs : Std.HashMap String Eng := {}
+  saved : Saved := .none
+  graph : Option (Flat × Eng × Graph) := none
+  loaded : Array String := #[]
+
+structure Repl where
+  w : IO.Ref World
+  lib : Array System.FilePath
+  /-- print `>` prompts -/
+  interactive : Bool := false
+
+def moduleEnds : List String :=
+  ["endfm", "endm", "endfth", "endth", "endom", "endoth", "endsm", "endsth", "jbo"]
+def moduleStarts : List String := ["fmod", "mod", "fth", "th", "omod", "oth", "smod", "sth"]
+
+namespace Repl
+
+def flags (r : Repl) : IO Flags := return (← r.w.get).flags
+
+def printer (r : Repl) (f : Flat) : IO Printer :=
+  return { g := f.sig, opts := (← r.flags).print, vars := f.gram.vars }
+
+def engFor (r : Repl) (n : String) (f : Flat) : IO Eng := do
+  let tr := (← r.flags).trace
+  match (← r.w.get).engs.get? n with
+  | some e => return { e with trace := tr }
+  | none =>
+    let e ← mkEng f
+    r.w.modify fun w => { w with engs := w.engs.insert n e }
+    return { e with trace := tr }
+
+/-- Split off `in M :`; returns the module and the rest. -/
+def inModule (ts : Array String) : IO (String × Array String) := do
+  if ts[0]? == some "in" then
+    if let some c := ts.findIdx? (· == ":") then
+      let (e, _) ← parseModExpr #[] (ts.extract 1 c) 0
+      let n ← evalMod (← resolveExpr e)
+      db.modify fun d => { d with current := n }
+      return (n, ts.extract (c+1) ts.size)
+  let n := (← db.get).current
+  if n == "" then fail "no module"
+  return (n, ts)
+
+/-- Bracketed numbers `[n]` or `[n, d]` in front of a command. -/
+def limits (ts : Array String) : (Option Nat × Option Nat) × Array String :=
+  if ts[0]? != some "[" then ((none, none), ts) else
+  match ts[1]?.bind String.toNat?, ts[2]? with
+  | some n, some "]" => ((some n, none), ts.extract 3 ts.size)
+  | some n, some "," => match ts[3]?.bind String.toNat?, ts[4]? with
+    | some d, some "]" => ((some n, some d), ts.extract 5 ts.size)
+    | _, _ => ((none, none), ts)
+  | none, _ => match ts[1]?, ts[2]?.bind String.toNat?, ts[3]? with
+    | some ",", some d, some "]" => ((none, some d), ts.extract 4 ts.size)
+    | _, _, _ => ((none, none), ts)
+  | _, _ => ((none, none), ts)
+
+def limitStr : Option Nat × Option Nat → String
+  | (none, none) => ""
+  | (some n, none) => s!"[{n}] "
+  | (some n, some d) => s!"[{n}, {d}] "
+  | (none, some d) => s!"[, {d}] "
+
+def parseIn (f : Flat) (ts : Array String) : IO Term := do
+  if ts.isEmpty then fail "no term"
+  let tab := f.gram.table (← codesNow) ts
+  match termAt tab 0 ts.size with
+  | some it => return it.t
+  | none =>
+    let n := furthest tab
+    fail s!"no parse for term\n{" ".intercalate ts.toList}\n(stuck at \"{ts.getD n "the end"}\")"
+
+def timing (ms n : Nat) : String :=
+  s!" in {ms}ms cpu ({ms}ms real) ({if ms == 0 then "~" else toString (n * 1000 / ms)} rewrites/second)"
+
+def stats (r : Repl) (e : Eng) (start : Nat) (states : Option Nat := none) (skip : Nat × Nat × Nat := (0,0,0)) : IO Unit := do
+  let fl ← r.flags
+  if !fl.stats then return
+  let eq := (← e.cnt.eq.get) - skip.1
+  let rl := (← e.cnt.rl.get) - skip.2.1
+  let mb := (← e.cnt.mb.get) - skip.2.2
+  let n := eq + rl + mb
+  let now ← IO.monoMsNow
+  let t := if fl.timing then timing (now - start) n else ""
+  let st := match states with | some s => s!"states: {s}  " | none => ""
+  say s!"{st}rewrites: {n}{t}\n"
+  if fl.breakdown then
+    say s!"mb applications: {mb}  equational rewrites: {eq}  rule rewrites: {rl}  variant narrowing steps: 0  narrowing steps: 0\n"
+
+def echo (r : Repl) (s : String) : IO Unit := do
+  if (← r.flags).command then
+    if !r.interactive then say "==========================================\n"
+    say (s ++ "\n")
+
+def result (r : Repl) (f : Flat) (t : Term) : IO Unit := do
+  let p ← r.printer f
+  say s!"result {f.sig.sortName t.sort}: {p.str t}\n"
+
+def reduceCmd (r : Repl) (ts : Array String) : IO Unit := do
+  let (m, ts) ← inModule ts
+  let f ← flatten m
+  let t := f.sig.normalize (fun _ => 0) (← parseIn f ts)
+  let e ← r.engFor m f
+  let p ← r.printer f
+  r.echo s!"reduce in {m} : {p.str t} ."
+  e.clear
+  if (← r.flags).clearRules then e.resetRules
+  let start ← IO.monoMsNow
+  let u ← e.reduce t
+  r.stats e start
+  r.result f u
+
+def runRew (r : Repl) (e : Eng) (f : Flat) (t : Term) (gas : Option Nat) (lim : Option Nat) : IO Unit := do
+  e.clear
+  e.unrew.set {}
+  let start ← IO.monoMsNow
+  let u ← match gas with
+    | some g => e.frewrite t lim g
+    | none => e.rewrite t lim
+  r.stats e start
+  r.result f u
+  r.w.modify fun w => { w with saved := .rew e f u gas }
+
+def rewriteCmd (r : Repl) (frew : Bool) (ts : Array String) : IO Unit := do
+  let (lim, ts) := limits ts
+  let (m, ts) ← inModule ts
+  let f ← flatten m
+  let t := f.sig.normalize (fun _ => 0) (← parseIn f ts)
+  let e ← r.engFor m f
+  let p ← r.printer f
+  r.echo s!"{if frew then "frewrite" else "rewrite"} {limitStr lim}in {m} : {p.str t} ."
+  if (← r.flags).clearRules then e.resetRules
+  r.runRew e f t (if frew then some (lim.2.getD 1) else none) lim.1
+
+/-- Variables, pattern and condition of a `search` or `match` command. -/
+def pattern (g : Sig) (l : Term) (cs : Array SrcFrag) :
+    Array Term × Term × Array Frag × Array SrcFrag := Id.run do
+  let mut vs := rawVars l #[]
+  for c in cs do
+    match c with
+    | .assign a _ => vs := rawVars a vs
+    | .rew _ b => vs := rawVars b vs
+    | _ => pure ()
+  let vs' := vs
+  let norm := g.normalize (slotIn vs')
+  let src := cs.map fun c => match c with
+    | .eq a b => SrcFrag.eq (norm a) (norm b)
+    | .assign a b => .assign (norm a) (norm b)
+    | .rew a b => .rew (norm a) (norm b)
+    | .sort t s => .sort (norm t) s
+  let frags := src.map fun f => match f with
+    | .eq a b => Frag.eq (Sig.compileRhs a).1 (Sig.compileRhs b).1
+    | .assign a b => .assign (g.compilePat {} false a) (Sig.compileRhs b).1
+    | .rew a b => .rew (Sig.compileRhs a).1 (g.compilePat {} false b)
+    | .sort t s => .sort (Sig.compileRhs t).1 s
+  return (vs', norm l, frags, src)
+
+/-- Split `l SEP r such that c`. -/
+def parsePair (f : Flat) (seps : List String) (ts : Array String) :
+    IO (Term × String × Term × Array SrcFrag) := do
+  let tab := f.gram.table (← codesNow) ts
+  let r := (tab.getD 0 #[]).findSome? fun it =>
+    match ts[it.stop]? with
+    | none => none
+    | some sep => if !seps.contains sep then none else
+      (tab.getD (it.stop+1) #[]).findSome? fun jt =>
+        if jt.kind != it.kind then none
+        else if jt.stop == ts.size then some (it.t, sep, jt.t, #[])
+        else
+          let c := if ts[jt.stop]? == some "s.t." then some (jt.stop+1)
+            else if ts[jt.stop]? == some "such" && ts[jt.stop+1]? == some "that" then some (jt.stop+2) else none
+          c.bind fun c => (parseConds f.gram ts tab c ts.size).map fun cs => (it.t, sep, jt.t, cs)
+  match r with
+  | some x => return x
+  | none => fail s!"no parse for command\n{" ".intercalate ts.toList}"
+
+def subst (p : Printer) (vs : Array Term) (σ : Subst) : String :=
+  if vs.isEmpty then "empty substitution\n" else
+  String.join ((List.range vs.size).map fun i =>
+    s!"{p.str vs[i]!} --> {if isUnbound σ[i]! then "(unbound)" else p.str σ[i]!}\n")
+
+/-- What is needed to run a search again when it is continued. -/
+structure SearchJob where
+  f : Flat
+  e : Eng
+  init : Term
+  ty : SearchType
+  depth : Option Nat
+  pat : Pat
+  vs : Array Term
+  frags : Array Frag
+
+/-- Run a search from the start, showing solutions after the first `skip`. -/
+partial def runSearch (r : Repl) (j : SearchJob) (skip : Nat) (lim : Option Nat) : IO Unit := do
+  let e := j.e
+  let p ← r.printer j.f
+  e.clear
+  e.unrew.set {}
+  let start ← IO.monoMsNow
+  let graph ← IO.mkRef (#[] : Graph)
+  let found ← IO.mkRef 0
+  let base ← IO.mkRef (0, 0, 0)
+  let stopAt := lim.map (· + skip)
+  let count : IO (Nat × Nat × Nat) := return (← e.cnt.eq.get, ← e.cnt.rl.get, ← e.cnt.mb.get)
+  if stopAt != some 0 then
+    search e j.init j.ty j.depth j.pat j.vs.size j.frags graph fun n σ => do
+      found.modify (· + 1)
+      let k ← found.get
+      if k ≤ skip then
+        if k == skip then base.set (← count)
+        return false
+      say s!"\nSolution {k} (state {n})\n"
+      r.stats e start (some (← graph.get).size) (← base.get)
+      say (subst p j.vs σ)
+      return some k == stopAt
+  let k ← found.get
+  let g ← graph.get
+  if some k != stopAt then
+    say s!"\n{if k == 0 then "No solution." else "No more solutions."}\n"
+    r.stats e start (some g.size) (← base.get)
+    r.w.modify fun w => { w with saved := .none, graph := some (j.f, e, g) }
+  else
+    r.w.modify fun w => { w with saved := .again (r.runSearch j) k, graph := some (j.f, e, g) }
+
+def searchCmd (r : Repl) (ts : Array String) : IO Unit := do
+  let (lim, ts) := limits ts
+  let (m, ts) ← inModule ts
+  let f ← flatten m
+  let types : List SearchType := [.one, .plus, .star, .bang, .hash]
+  let (init, sep, pat, cs) ← parsePair f (types.map SearchType.str) ts
+  let ty := (types.find? fun t => t.str == sep).get!
+  let (vs, pat, frags, src) := pattern f.sig pat cs
+  let init := f.sig.normalize (fun _ => 0) init
+  let e ← r.engFor m f
+  let p ← r.printer f
+  let c := if src.isEmpty then "" else " such that " ++ p.cond src
+  r.echo s!"search {limitStr lim}in {m} : {p.str init} {sep} {p.str pat}{c} ."
+  if (← r.flags).clearRules then e.resetRules
+  r.runSearch { f, e, init, ty, depth := lim.2, pat := f.sig.compilePat {} false pat, vs, frags } 0 lim.1
+
+partial def runMatch (r : Repl) (x : Bool) (j : SearchJob) (skip : Nat) (lim : Option Nat) : IO Unit := do
+  let e := j.e
+  let p ← r.printer j.f
+  let g := j.f.sig
+  e.clear
+  let start ← IO.monoMsNow
+  let found ← IO.mkRef 0
+  let stopAt := lim.map (· + skip)
+  let decision (k : Nat) : IO Unit := do
+    if k == 0 && (← r.flags).timing then
+      let ms := (← IO.monoMsNow) - start
+      say s!"Decision time: {ms}ms cpu ({ms}ms real)\n"
+  -- extension only makes sense for operators that have it
+  let hasExt := x && match j.init.head? with | some o => (g.op o).assoc || (g.op o).iter | none => false
+  if stopAt != some 0 then
+    let _ ← e.matchTop hasExt j.pat j.init (Array.replicate j.vs.size unbound) fun σ ext =>
+      e.solve j.frags 0 σ fun σ => do
+        let k ← found.get
+        found.set (k + 1)
+        if k + 1 ≤ skip then return none
+        decision k
+        say s!"\nMatcher {k+1}\n"
+        if hasExt then
+          match ext, j.init with
+          | .whole, _ => say "Matched portion = (whole)\n"
+          | .au lo hi, .app o ss _ _ _ => say s!"Matched portion = {p.str (g.mkFlat o (ss.extract lo hi) true)}\n"
+          | .acu rest, .app o ss _ _ _ =>
+            say s!"Matched portion = {p.str (g.mkFlat o ((Eng.removeAll ss rest).getD ss) true)}\n"
+          | .iter n, .iter o m a _ _ _ => say s!"Matched portion = {p.str (g.mkIter o (m - n) a true)}\n"
+          | _, _ => pure ()
+        say (subst p j.vs σ)
+        return if some (k + 1) == stopAt then some () else none
+  let k ← found.get
+  if some k != stopAt then
+    if k == 0 then
+      decision 0
+      say "No match.\n"
+    r.w.modify fun w => { w with saved := .none }
+  else r.w.modify fun w => { w with saved := .again (r.runMatch x j) k }
+
+def matchCmd (r : Repl) (x : Bool) (ts : Array String) : IO Unit := do
+  let (lim, ts) := limits ts
+  let (m, ts) ← inModule ts
+  let f ← flatten m
+  let (pat, _, sub, cs) ← parsePair f ["<=?"] ts
+  let (vs, pat, frags, src) := pattern f.sig pat cs
+  let init := f.sig.normalize (fun _ => 0) sub
+  let e ← r.engFor m f
+  let p ← r.printer f
+  let c := if src.isEmpty then "" else " such that " ++ p.cond src
+  r.echo s!"{if x then "x" else ""}match {limitStr lim}in {m} : {p.str pat} <=? {p.str init}{c} ."
+  r.runMatch x { f, e, init, ty := .one, depth := none, pat := f.sig.compilePat {} false pat, vs, frags } 0 lim.1
+
+def parseCmd (r : Repl) (ts : Array String) : IO Unit := do
+  let (m, ts) ← inModule ts
+  let f ← flatten m
+  let t := f.sig.normalize (fun _ => 0) (← parseIn f ts)
+  let p ← r.printer f
+  say s!"{f.sig.sortName t.sort}: {p.str t}\n"
+
+def contCmd (r : Repl) (ts : Array String) : IO Unit := do
+  let n := ts[0]?.bind String.toNat?
+  match (← r.w.get).saved with
+  | .none => fail "can't continue"
+  | .rew e f t gas => r.runRew e f t gas n
+  | .again run k => run k n
+
+def pathTo (g : Graph) (n : Nat) : List Nat := Id.run do
+  let mut r := [n]
+  let mut n := n
+  while n != 0 do
+    n := g[n]!.parent
+    r := n :: r
+  return r
+
+def showPath (r : Repl) (labels : Bool) (n : Nat) : IO Unit := do
+  let some (f, _, g) := (← r.w.get).graph | fail "no state graph."
+  if n ≥ g.size then fail "bad state number."
+  let p ← r.printer f
+  let steps := pathTo g n
+  if labels then
+    if steps.length == 1 then say "Empty path.\n"
+    for i in steps.drop 1 do
+      let l := (g[i]!.rule.map (·.label)).getD ""
+      say ((if l == "" then "(unlabeled rule)" else l) ++ "\n")
+  else
+    for i in steps do
+      let nd := g[i]!
+      if i != 0 then
+        if let some q := nd.rule then say s!"===[ {p.stmt q} ]===>\n"
+      say s!"state {i}, {f.sig.sortName nd.t.sort}: {p.str nd.t}\n"
+
+def showGraph (r : Repl) : IO Unit := do
+  let some (f, _, g) := (← r.w.get).graph | fail "no state graph."
+  let p ← r.printer f
+  for i in [0:g.size] do
+    let nd := g[i]!
+    if i > 0 then say "\n"
+    say s!"state {i}, {f.sig.sortName nd.t.sort}: {p.str nd.t}\n"
+    let arcs := nd.arcs.toList.mergeSort fun a b => a.1 ≤ b.1
+    let mut k := 0
+    for (m, qs) in arcs do
+      say (s!"arc {k} ===> state {m}" ++ String.join (qs.map fun q => s!" ({p.stmt q})").toList ++ "\n")
+      k := k + 1
+
+/-! ### Showing modules -/
+
+def showSorts (r : Repl) (f : Flat) : IO Unit := do
+  let _ := r
+  let g := f.sig
+  for m in f.mods do
+    for s in m.sorts do
+      let some i := g.sortIds.get? s | continue
+      let k := g.sortsOfKind (g.kindOf i) |>.toList.drop 1
+      let up := (k.filter fun j => j < i && g.leq i j).reverse.map fun j => g.sorts[j]!.name
+      let dn := (k.filter fun j => i < j && g.leq j i).reverse.map fun j => g.sorts[j]!.name
+      let n := up.length + dn.length
+      let w := " ".intercalate
+      say (s!"sort {s} ." ++ (if n == 0 then "" else
+        s!"\tsubsort{if n > 1 then "s" else ""}" ++ (if dn.isEmpty then "" else " " ++ w dn ++ " <") ++ " " ++ s
+          ++ (if up.isEmpty then "" else " < " ++ w up) ++ " .") ++ "\n")
+
+/-- Operator name as it is written in a declaration. -/
+def declName (n : String) : String := n.replace "`" ""
+
+def attrStr (p : Printer) (o : OpInfo) (d : Decl) (hooks : String) : String := Id.run do
+  let mut a : List String := []
+  let add (a : List String) (c : Bool) (s : String) := if c then a ++ [s] else a
+  a := add a d.ctor "ctor"
+  a := add a o.assoc "assoc"
+  a := add a o.comm "comm"
+  if let some e := o.idTerm then
+    let t := p.term e unboundedPrec unboundedPrec none unboundedPrec none true
+    let s := (t.run {}).2.out
+    a := a ++ [(if !o.leftId then "right " else if !o.rightId then "left " else "") ++ "id: " ++ s]
+  a := add a o.idem "idem"
+  a := add a o.iter "iter"
+  let nums (s : Array Nat) := "(" ++ " ".intercalate (s.map toString).toList ++ ")"
+  if let some s := o.strat then a := a ++ ["strat " ++ nums s]
+  a := add a o.memo "memo"
+  if !o.frozen.isEmpty then a := a ++ ["frozen " ++ nums ((o.frozen.filter (· < o.arity)).map (· + 1))]
+  if !o.gather.isEmpty then
+    let g := o.gather.map fun x => if x == anyPrec then "&" else if x == o.prec then "E" else "e"
+    a := a ++ [s!"prec {o.prec} gather ({" ".intercalate g.toList})"]
+  if !o.format.isEmpty then a := a ++ ["format (" ++ " ".intercalate o.format.toList ++ ")"]
+  if hooks != "" then a := a ++ ["special (" ++ hooks ++ ")"]
+  return if a.isEmpty then "" else " [" ++ " ".intercalate a ++ "]"
+
+/-- `show module` (only what the module itself declares) and `show all`. -/
+def showModule (r : Repl) (n : String) (all : Bool) : IO Unit := do
+  let f ← flatten n
+  let g := f.sig
+  let p ← r.printer f
+  let codes ← codesNow
+  let own := f.mods.back!
+  let ms := if all then f.mods else #[own]
+  let ps := own.params.map fun (x, t) => s!"{x} :: {t.str}"
+  say s!"{own.key} {own.name}{if ps.isEmpty then "" else "{" ++ ", ".intercalate ps.toList ++ "}"} is\n"
+  if !all then
+    for (md, e) in own.imports.extract own.nAuto own.imports.size do say s!"  {md} {e.str} .\n"
+  let sorts := ms.foldl (fun a m => m.sorts.foldl (fun a s => if a.contains s then a else a.push s) a) #[]
+  if !sorts.isEmpty then
+    say s!"  sort{if sorts.size > 1 then "s" else ""} {" ".intercalate sorts.toList} .\n"
+  for s in f.mods.foldl (fun a m => a ++ m.sorts) #[] do
+    let subs := ms.foldl (fun a m => a ++ (m.subsorts.filter (·.2 == s)).map (·.1)) #[]
+    if !subs.isEmpty then
+      say s!"  subsort{if subs.size > 1 then "s" else ""} {" ".intercalate subs.toList} < {s} .\n"
+  -- polymorphic operators come first
+  for m in ms do
+    for d in m.ops do
+      if let some ps := d.attrs.poly then
+        let i := ((g.opsByName.getD d.name #[]).map g.op).back?.getD default
+        let a := attrStr p { i with decls := #[] } { dom := #[], rng := 0, ctor := d.attrs.ctor } (if d.attrs.special == .none then "" else "...")
+        let ps := (ps.qsort fun a b => a != 0 && (b == 0 || a < b)).map toString
+        say s!"  op {declName d.name} :{String.join (d.dom.map (" " ++ ·)).toList} -> {d.rng} [poly ({" ".intercalate ps.toList}){if a == "" then "" else " " ++ (a.drop 2).dropRight 1}] .\n"
+  let mine : Std.HashSet String := own.ops.foldl (fun h d => h.insert d.name) {}
+  for o in g.ops do
+    if !o.poly.isEmpty || (o.special matches .sortTest _) then continue
+    if !all && !mine.contains o.name then continue
+    let n := if o.comm then o.decls.size else o.decls.size
+    let mut shown : Array Decl := #[]
+    for i in [0:n] do
+      let d := o.decls[i]!
+      -- skip the mirror images added for commutative operators
+      if o.comm && shown.any (fun e => e.dom == d.dom.reverse && e.rng == d.rng) then continue
+      if !all && !(own.ops.any fun x => x.name == o.name && x.dom.map (g.sort? ·) == d.dom.map some && g.sort? x.rng == some d.rng) then continue
+      shown := shown.push d
+      say s!"  op {declName o.name} :{String.join (d.dom.map fun s => " " ++ g.sortName s).toList} -> {g.sortName d.rng}{attrStr p o d (if o.special == .none then "" else "...")} .\n"
+  if !all then
+    for (x, s) in own.vars do
+      say s!"  var {x} : {(g.sort? s).map g.sortName |>.getD s} .\n"
+  for k in [StmtKind.mb, .eq, .rl] do
+    for m in (if all then #[own] ++ f.mods.pop else ms) do
+      for s in m.stmts do
+        if s.kind == k then
+          match g.compileStmt codes s with
+          | .ok q => say s!"  {p.stmt { q with nonexec := s.nonexec }}\n"
+          | .error e => IO.eprintln s!"Warning: {e}"
+  say s!"{match own.key with | "fmod" => "endfm" | "mod" => "endm" | "fth" => "endfth" | "th" => "endth" | k => "end" ++ k}\n"
+
+/-! ### The loop -/
+
+def setCmd (r : Repl) (ts : Array String) : IO Unit := do
+  let on := ts.back? == some "on"
+  let fl (f : Flags → Flags) : IO Unit := r.w.modify fun w => { w with flags := f w.flags }
+  let pr (f : PrintOpts → PrintOpts) : IO Unit := fl fun x => { x with print := f x.print }
+  match ts.toList with
+  | ["show", "timing", _] => fl ({ · with timing := on })
+  | ["show", "stats", _] => fl ({ · with stats := on })
+  | ["show", "command", _] => fl ({ · with command := on })
+  | ["show", "breakdown", _] => fl ({ · with breakdown := on })
+  | ["trace", _] => fl ({ · with trace := on })
+  | ["clear", "rules", _] => fl ({ · with clearRules := on })
+  | "print" :: rest => match rest with
+    | ["mixfix", _] => pr ({ · with mixfix := on })
+    | ["with", "parentheses", _] | ["with", "parens", _] => pr ({ · with parens := on })
+    | ["flat", _] => pr ({ · with flat := on })
+    | ["with", "aliases", _] => pr ({ · with aliases := on })
+    | ["format", _] => pr ({ · with format := on })
+    | ["number", _] => pr ({ · with number := on })
+    | ["rat", _] | ["rational", _] => pr ({ · with rat := on })
+    | ["constants", "with", "sorts", _] => pr ({ · with disambig := on })
+    | _ => pure ()
+  | [k, m, _] =>
+    let mode := match k with
+      | "include" | "inc" => "including" | "protect" | "pr" => "protecting" | "extend" | "ex" => "extending" | _ => ""
+    if mode != "" then db.modify fun d =>
+      let a := d.auto.filter (·.2 != m)
+      { d with auto := if on then a.push (mode, m) else a }
+  | _ => pure ()
+
+def showCmd (r : Repl) (ts : Array String) : IO Unit := do
+  let mod (rest : List String) : IO String := do
+    if rest.isEmpty then
+      let c := (← db.get).current
+      if c == "" then fail "no module"
+      return c
+    let (e, _) ← parseModExpr #[] rest.toArray 0
+    evalMod (← resolveExpr e)
+  match ts.toList with
+  | "path" :: "labels" :: n :: _ => r.showPath true (n.toNat?.getD 0)
+  | "path" :: "states" :: n :: _ => do
+    let some (f, _, g) := (← r.w.get).graph | fail "no state graph."
+    let p ← r.printer f
+    let steps := pathTo g (n.toNat?.getD 0)
+    for i in steps do say s!"{if i == steps.head! then "" else "------>\n"}{p.str g[i]!.t}\n"
+  | "path" :: n :: _ => r.showPath false (n.toNat?.getD 0)
+  | "search" :: "graph" :: _ => r.showGraph
+  | "modules" :: _ => for n in (← db.get).order do say s!"{((← db.get).mods.get? n).map (·.key) |>.getD "fmod"} {n}\n"
+  | "views" :: _ => for (n, _) in (← db.get).views do say s!"view {n}\n"
+  | "sorts" :: rest => r.showSorts (← flatten (← mod rest))
+  | "mod" :: rest | "module" :: rest => r.showModule (← mod rest) false
+  | "all" :: rest | "desugared" :: rest => r.showModule (← mod rest) true
+  | w => fail s!"show {" ".intercalate w}: not supported"
+
+/-- Commands that this version knows about but does not carry out. -/
+def unsupported : List String :=
+  ["unify", "irredundant", "variant", "get", "narrow", "vu-narrow", "fvu-narrow", "xg-narrow", "smt-search", "check",
+   "erewrite", "erew", "srewrite", "srew", "dsrewrite", "dsrew", "loop", "filtered", "test", "generate", "translate"]
+
+def command (r : Repl) (key : String) (ts : Array String) : IO Unit := do
+  match key with
+  | "red" | "reduce" => r.reduceCmd ts
+  | "rew" | "rewrite" => r.rewriteCmd false ts
+  | "frew" | "frewrite" => r.rewriteCmd true ts
+  | "search" => r.searchCmd ts
+  | "match" => r.matchCmd false ts
+  | "xmatch" => r.matchCmd true ts
+  | "parse" => r.parseCmd ts
+  | "cont" | "continue" => r.contCmd ts
+  | "select" =>
+    let (e, _) ← parseModExpr #[] ts 0
+    let n ← evalMod (← resolveExpr e)
+    db.modify fun d => { d with current := n }
+  | "set" => r.setCmd ts
+  | "show" => r.showCmd ts
+  | "do" | "trace" | "break" | "print" | "debug" | "resume" | "abort" | "step" | "where" => pure ()
+  | k =>
+    if unsupported.contains k then fail s!"command {k} is not part of this version"
+    else fail s!"unknown command {k}"
+
+def endings : List System.FilePath := [".maude", ".fm", ".obj", ""]
+
+/-- Find a file: next to the current one, in the working directory, in the library. -/
+def findFile (r : Repl) (dir : System.FilePath) (name : String) : IO (Option System.FilePath) := do
+  for d in [dir, ("." : System.FilePath)] ++ r.lib.toList do
+    for e in endings do
+      let p := if name.startsWith "/" then System.FilePath.mk (name ++ e.toString) else d / (name ++ e.toString)
+      if ← p.pathExists then
+        if !(← p.isDir) then return some p
+  return none
+
+/-- Read and carry out everything from `src`.  With `lazy`, modules are only
+    stored, and processed when they are needed. -/
+partial def run (r : Repl) (src : Reader) (lazy : Bool := false) : IO Unit := do
+  let prompt : IO Unit := do
+    if r.interactive && src.file == "<standard input>" then
+      let out ← IO.getStdout
+      out.putStr "Maude> "
+      out.flush
+  let guarded (line : Nat) (act : IO Unit) : IO Unit := do
+    try act catch e =>
+      (← IO.getStdout).flush
+      IO.eprintln s!"Warning: {src.file}, line {line}: {e}"
+  -- tokens up to one that satisfies `stop`
+  let collect (first : Array Tok) (stop : Tok → Tok → Bool) : IO (Array Tok) := do
+    let mut ts := first
+    repeat
+      match ← src.next with
+      | none => break
+      | some t =>
+        let last := ts.back?.getD default
+        ts := ts.push t
+        if stop last t then break
+    return ts
+  repeat
+    prompt
+    let some t := ← src.next | break
+    let k := t.s
+    if k == "." then continue
+    if moduleStarts.contains k then
+      let ts ← collect #[t] fun l t => moduleEnds.contains t.s && (l.s.endsWith "." || l.s == "is")
+      let name := (ts[1]?.map (·.s)).getD ""
+      let old := (← db.get).mods.contains name || (← db.get).pending.contains name
+      if old && !lazy then
+        dropDerived
+        r.w.modify fun w => { w with engs := {}, saved := .none }
+        IO.eprintln s!"Advisory: redefining module {name}."
+      db.modify fun d => { d with order := if d.order.contains name then d.order else d.order.push name, current := name
+                                  mods := d.mods.erase name, pending := d.pending.insert name (ts, d.auto) }
+      if k == "omod" || k == "oth" then
+        IO.eprintln s!"Warning: {src.file}, line {t.line}: object-oriented modules are not part of this version"
+        db.modify fun d => { d with pending := d.pending.erase name }
+      else if !lazy then guarded t.line do let _ ← getMod name
+    else if k == "view" then
+      let ts ← collect #[t] fun _ t => t.s == "endv"
+      let name := (ts[1]?.map (·.s)).getD ""
+      if (← db.get).views.contains name then
+        dropDerived
+        r.w.modify fun w => { w with engs := {} }
+      db.modify fun d => { d with views := d.views.erase name, pendingViews := d.pendingViews.insert name ts }
+      if !lazy then guarded t.line do let _ ← getView name
+    else if k == "q" || k == "quit" then
+      say "Bye.\n"
+      (← IO.getStdout).flush
+      IO.Process.exit 0
+    else if k == "eof" then break
+    else if k == "load" || k == "sload" || k == "in" then
+      let ts ← if t.eol then pure #[t] else collect #[t] fun _ t => t.eol
+      let name := String.join (strs (ts.extract 1 ts.size)).toList
+      let name := if name.startsWith "\"" then (name.drop 1).dropRight 1 else name
+      match ← r.findFile src.dir name with
+      | some p =>
+        if k == "sload" && (← r.w.get).loaded.contains p.toString then pure () else
+        r.w.modify fun w => { w with loaded := w.loaded.push p.toString }
+        r.run (← Reader.ofFile p)
+      | none => guarded t.line (fail s!"unable to locate file: {name}")
+    else if ["pwd", "ls", "cd", "pushd", "popd"].contains k then
+      if !t.eol then let _ ← collect #[] fun _ t => t.eol
+      if k == "pwd" then say ((← IO.currentDir).toString ++ "\n")
+    else if k == "(" then
+      -- input for a Full Maude style loop: skipped
+      let mut depth := 1
+      while depth > 0 do
+        match ← src.next with
+        | none => depth := 0
+        | some t => if t.s == "(" then depth := depth + 1 else if t.s == ")" then depth := depth - 1
+      IO.eprintln s!"Warning: {src.file}, line {t.line}: no loop state"
+    else
+      let ts ← collect #[] fun _ t => t.s == "." && t.eol
+      let ts := if ts.back?.map (·.s) == some "." then ts.pop else ts
+      guarded t.line (r.command k (strs ts))
+      (← IO.getStdout).flush
+
+end Repl
+end Maude
