@@ -26,6 +26,64 @@ inductive PFrag where
   | eq (l r : PTerm) | assign (l r : PTerm) | sort (t : PTerm) (s : String) | rew (l r : PTerm)
   deriving Inhabited
 
+inductive Branch where
+  /-- `not(a)`, `test(a)`, `try(a)`, `a or-else b`, `a ? b : c`, `a !` -/
+  | not | test | try | orElse | cond | bang
+  deriving Inhabited, BEq
+
+/-- Strategy expressions over terms `T` and condition fragments `F`.  The
+    first number of `test` and `rew` says where to match: 0 at the top, 1 at
+    the top with extension (`x`), 2 anywhere (`a`). -/
+inductive Strat (T F : Type) where
+  | fail | idle
+  /-- a rule (`all` without a label), with values for its variables and
+      strategies for its rewrite conditions -/
+  | app (label : Option String) (top : Bool) (sub : Array (T × T)) (ss : Array (Strat T F))
+  | call (name : String) (dom : Array String) (args : Array T)
+  | one (s : Strat T F)
+  | iter (s : Strat T F) (zero : Bool)
+  | seq (ss : Array (Strat T F))
+  | union (ss : Array (Strat T F))
+  | branch (k : Branch) (ss : Array (Strat T F))
+  | test (place : Nat) (p : T) (cs : Array F)
+  | rew (place : Nat) (p : T) (cs : Array F) (subs : Array (T × Strat T F))
+  deriving Inhabited
+
+partial def Strat.map {T F T' F' : Type} (f : T → T') (g : F → F') (s : Strat T F) : Strat T' F' :=
+  match s with
+  | fail => .fail
+  | idle => .idle
+  | app l t sub ss => .app l t (sub.map fun (a, b) => (f a, f b)) (ss.map (map f g))
+  | call n d as => .call n d (as.map f)
+  | one s => .one (map f g s)
+  | iter s z => .iter (map f g s) z
+  | seq ss => .seq (ss.map (map f g))
+  | union ss => .union (ss.map (map f g))
+  | branch k ss => .branch k (ss.map (map f g))
+  | test k p cs => .test k (f p) (cs.map g)
+  | rew k p cs subs => .rew k (f p) (cs.map g) (subs.map fun (v, s) => (f v, map f g s))
+
+abbrev PStrat := Strat PTerm PFrag
+
+structure StratDecl where
+  name : String
+  dom : Array String
+  subj : String
+  metadata : String := ""
+  deriving Inhabited
+
+/-- Strategy definition `sd name(args) := body if conds`. -/
+structure PDef where
+  name : String
+  dom : Array String
+  args : Array PTerm
+  body : PStrat
+  conds : Array PFrag := #[]
+  label : String := ""
+  metadata : String := ""
+  nonexec : Bool := false
+  deriving Inhabited
+
 structure PStmt where
   kind : StmtKind
   label : String := ""
@@ -97,7 +155,16 @@ structure OpMap where
   format : Array String := #[]
   deriving Inhabited
 
+/-- What a strategy is mapped to: a name, or an expression over variables. -/
+structure StratMap where
+  name : String
+  dom : Option (Array String) := none
+  to : String := ""
+  expr : Option (Array String × PStrat) := none
+  deriving Inhabited
+
 structure Renaming where
+  strats : Array StratMap := #[]
   sorts : Array (String × String) := #[]
   ops : Array OpMap := #[]
   labels : Array (String × String) := #[]
@@ -127,6 +194,8 @@ structure Mod where
   subsorts : Array (String × String) := #[]
   ops : Array OpDecl := #[]
   stmts : Array PStmt := #[]
+  strats : Array StratDecl := #[]
+  defs : Array PDef := #[]
   vars : Array (String × String) := #[]
   deriving Inhabited
 
@@ -139,6 +208,7 @@ structure View where
   target : ModExpr
   sorts : Array (String × String) := #[]
   ops : Array OpMap := #[]
+  strats : Array StratMap := #[]
   deriving Inhabited
 
 /-! ### Names -/
@@ -161,7 +231,8 @@ def OpMap.str (m : OpMap) : String :=
 def Renaming.str (r : Renaming) : String :=
   let ss := r.sorts.map fun ((a, b) : String × String) => s!"sort {a} to {b}"
   let ls := r.labels.map fun ((a, b) : String × String) => s!"label {a} to {b}"
-  ", ".intercalate (ss ++ r.ops.map OpMap.str ++ ls).toList
+  let ts := r.strats.map fun s => s!"strat {s.name}{match s.dom with | some d => " : " ++ String.join (d.map (· ++ " ")).toList ++ "@ ?" | none => ""} to {s.to}"
+  ", ".intercalate (ss ++ r.ops.map OpMap.str ++ ls ++ ts).toList
 
 partial def ModExpr.str : ModExpr → String
   | name s => s
@@ -370,7 +441,15 @@ def parseRenItem (ts : Array String) (r : Renaming) : IO Renaming := do
     let m : OpMap := { name := joinName (stripParens name), typeSrc := ty, to := joinName (stripParens tgt)
                        prec := attrs.prec, gather := attrs.gather, format := attrs.format }
     return { r with ops := r.ops.push m }
-  | "strat" | "attr" => return r
+  | "strat" =>
+    let c := src.findIdx? (· == ":")
+    let a := src.findIdx? (· == "@")
+    let dom := match c, a with
+      | some c, some a => some (sortNames (src.extract (c+1) a))
+      | none, some _ => some #[]
+      | _, _ => none
+    return { r with strats := r.strats.push { name := src[0]!, dom, to := tgt[0]! } }
+  | "attr" => return r
   | t => fail s!"bad renaming item {t}"
 
 /-- Module expression at `pos`. -/

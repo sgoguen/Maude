@@ -12,3 +12,4 @@ import Maude.Search
 import Maude.Buchi
 import Maude.ModelCheck
 import Maude.Repl
+import Maude.Strat

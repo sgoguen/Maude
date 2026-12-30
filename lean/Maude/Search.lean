@@ -13,6 +13,8 @@ def mkEng (f : Flat) : IO Eng := do
   let mut eqs : Array (Array Stmt) := Array.replicate n #[]
   let mut rls : Array (Array Stmt) := Array.replicate n #[]
   let mut mbs : Array (Array Stmt) := Array.replicate n #[]
+  let mut rlsX : Array (Array Stmt) := Array.replicate n #[]
+  let mut uid := 0
   let mut late : Array (OpId × Stmt) := #[]
   let own := f.mods.back!
   for m in #[own] ++ f.mods.pop do
@@ -20,16 +22,18 @@ def mkEng (f : Flat) : IO Eng := do
       match g.compileStmt codes s with
       | .error e => IO.eprintln s!"Warning: in module {m.name}: {e}"
       | .ok s =>
-        if s.nonexec then continue
+        let s := { s with uid }
+        uid := uid + 1
+        if s.nonexec && s.kind != .rl then continue
         for o in g.headsOf s.srcL do
           match s.kind with
           | .eq => if s.owise then late := late.push (o, s) else eqs := eqs.modify o (·.push s)
-          | .rl => rls := rls.modify o (·.push s)
+          | .rl => if s.nonexec then rlsX := rlsX.modify o (·.push s) else rls := rls.modify o (·.push s)
           | .mb => mbs := mbs.modify o (·.push s)
   for (o, s) in late do eqs := eqs.modify o (·.push s)
   -- smaller sorts first
   mbs := mbs.map fun ms => (ms.toList.mergeSort fun a b => g.sorts[a.sort]!.pos ≥ g.sorts[b.sort]!.pos).toArray
-  return { g, eqs, rls, mbs
+  return { g, eqs, rls, rlsX, mbs
            cnt := { eq := ← IO.mkRef 0, rl := ← IO.mkRef 0, mb := ← IO.mkRef 0 }
            memo := ← IO.mkRef {}, nextRule := ← IO.mkRef (Array.replicate n 0), counter := ← IO.mkRef {}
            unrew := ← IO.mkRef {} }

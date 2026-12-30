@@ -15,6 +15,10 @@ structure Flat where
   mods : Array Mod
   sig : Sig
   gram : Grammar
+  /-- strategies, imported ones first -/
+  strats : Array StratDecl := #[]
+  /-- labels of rules -/
+  labels : Std.HashSet String := {}
   deriving Inhabited
 
 structure DB where
@@ -47,6 +51,7 @@ structure Morph where
   sort : String → String := id
   ops : Array OpMap := #[]
   labels : Array (String × String) := #[]
+  strats : Array StratMap := #[]
   deriving Inhabited
 
 namespace Morph
@@ -119,6 +124,47 @@ def stmt (f : Morph) (s : PStmt) : PStmt :=
     lhs := f.term s.lhs, rhs := f.term s.rhs, sort := f.sortK s.sort, conds := s.conds.map f.frag
     label := match f.labels.find? (·.1 == s.label) with | some (_, l) => l | none => s.label }
 
+def label (f : Morph) (l : String) : String :=
+  match f.labels.find? (·.1 == l) with | some (_, l) => l | none => l
+
+def findStrat (f : Morph) (name : String) (dom : Array String) : Option StratMap :=
+  let fits (m : StratMap) := m.name == name && match m.dom with
+    | some d => d.size == dom.size && d.map bareSort == dom.map bareSort
+    | none => match m.expr with | some (vs, _) => vs.size == dom.size | none => true
+  f.strats.find? (fun m => m.dom.isSome && fits m) <|> f.strats.find? fits
+
+partial def strat (f : Morph) (s : PStrat) : PStrat :=
+  match s with
+  | .app l t sub ss => .app (l.map f.label) t (sub.map fun (a, b) => (f.term a, f.term b)) (ss.map f.strat)
+  | .call n d as =>
+    let as := as.map f.term
+    match f.findStrat n d with
+    | none => .call n (d.map f.sortK) as
+    | some m => match m.expr with
+      | none => .call m.to (d.map f.sortK) as
+      | some (vs, e) =>
+        let σ := vs.zip as
+        let g := subst σ
+        e.map g fun
+          | .eq l r => .eq (g l) (g r) | .assign l r => .assign (g l) (g r)
+          | .rew l r => .rew (g l) (g r) | .sort t s => .sort (g t) s
+  | .one s => .one (f.strat s)
+  | .iter s z => .iter (f.strat s) z
+  | .seq ss => .seq (ss.map f.strat)
+  | .union ss => .union (ss.map f.strat)
+  | .branch k ss => .branch k (ss.map f.strat)
+  | .test k p cs => .test k (f.term p) (cs.map f.frag)
+  | .rew k p cs subs => .rew k (f.term p) (cs.map f.frag) (subs.map fun (v, s) => (f.term v, f.strat s))
+  | s => s
+
+def stratDecl (f : Morph) (d : StratDecl) : StratDecl :=
+  { d with name := (match f.findStrat d.name d.dom with | some m => if m.expr.isSome then d.name else m.to | none => d.name)
+           dom := d.dom.map f.sortK, subj := f.sortK d.subj }
+
+def stratDef (f : Morph) (d : PDef) : PDef :=
+  { d with name := (match f.findStrat d.name d.dom with | some m => if m.expr.isSome then d.name else m.to | none => d.name)
+           dom := d.dom.map f.sortK, args := d.args.map f.term, conds := d.conds.map f.frag, body := f.strat d.body }
+
 def decl (f : Morph) (d : OpDecl) : OpDecl :=
   let d' := { d with dom := d.dom.map f.sortK, rng := f.sortK d.rng, attrs := { d.attrs with idTerm := d.attrs.idTerm.map f.term } }
   match f.find d.name d.dom d.rng with
@@ -137,6 +183,8 @@ def mod (f : Morph) (m : Mod) : Mod :=
     subsorts := m.subsorts.map fun (a, b) => (f.sort a, f.sort b)
     ops := m.ops.map f.decl
     stmts := m.stmts.map f.stmt
+    strats := m.strats.map f.stratDecl
+    defs := m.defs.map f.stratDef
     vars := m.vars.map fun (x, s) => (x, f.sortK s) }
 
 end Morph
@@ -248,11 +296,223 @@ partial def parseConds (gr : Grammar) (ts : Array String) (tab : Table) (pos sto
       | some o => if (gr.g.op o).rngKind == it.kind then next (.eq it.t (rawApp o #[])) it.stop else none
       | none => none)
 
+/-- Conditions starting at `pos`, with all the places where they can end. -/
+partial def condsAt (gr : Grammar) (ts : Array String) (tab : Table) (pos : Nat) : List (Array SrcFrag × Nat) :=
+  if pos ≥ ts.size then [] else
+  tab[pos]!.toList.flatMap fun it =>
+    let next (f : SrcFrag) (e : Nat) : List (Array SrcFrag × Nat) :=
+      (#[f], e) :: if ts[e]? == some "/\\" then (condsAt gr ts tab (e+1)).map fun (fs, e) => (#[f] ++ fs, e) else []
+    let pair (mk : Term → Term → SrcFrag) :=
+      (tab.getD (it.stop+1) #[]).toList.flatMap fun jt => if jt.kind == it.kind then next (mk it.t jt.t) jt.stop else []
+    let here := match ts[it.stop]? with
+      | some "=" => pair .eq
+      | some ":=" => pair .assign
+      | some "=>" => pair .rew
+      | some ":" => (gr.sortsAt ts (it.stop+1)).flatMap fun (s, e) =>
+          if gr.g.kindOf s == it.kind then next (.sort it.t s) e else []
+      | _ => []
+    here ++ (match gr.g.trueOp with
+      | some o => if (gr.g.op o).rngKind == it.kind then next (.eq it.t (rawApp o #[])) it.stop else []
+      | none => [])
+
+/-- Everything needed to parse strategy expressions. -/
+structure StratGrammar where
+  gr : Grammar
+  strats : Array StratDecl
+  labels : Std.HashSet String
+  ts : Array String
+  tab : Table
+
+abbrev RStrat := Strat Term SrcFrag
+
+namespace StratGrammar
+
+mutual
+
+/-- Strategy expressions at `pos` with a precedence of at most `mx`, with
+    precedence and end. -/
+partial def at_ (p : StratGrammar) (pos mx : Nat) : List (RStrat × Nat × Nat) :=
+  (p.prim pos).flatMap fun (s, q, e) => if q ≤ mx then p.more s q e mx else []
+
+partial def more (p : StratGrammar) (s : RStrat) (q e mx : Nat) : List (RStrat × Nat × Nat) :=
+  let tok := p.ts.getD e ""
+  let infixOp (prec : Nat) (mk : RStrat → Nat → RStrat) : List (RStrat × Nat × Nat) :=
+    if q < prec && prec ≤ mx then
+      (p.at_ (e+1) prec).flatMap fun (r, q', e') => p.more (mk r q') prec e' mx
+    else []
+  (s, q, e) :: match tok with
+    | "*" => if q == 0 then p.more (.iter s true) 0 (e+1) mx else []
+    | "+" => if q == 0 then p.more (.iter s false) 0 (e+1) mx else []
+    | "!" => if q == 0 then p.more (.branch .bang #[s]) 0 (e+1) mx else []
+    | ";" => infixOp 39 fun r q' => match r with
+        | .seq ss => if q' == 39 then .seq (#[s] ++ ss) else .seq #[s, r]
+        | _ => .seq #[s, r]
+    | "|" => infixOp 41 fun r q' => match r with
+        | .union ss => if q' == 41 then .union (#[s] ++ ss) else .union #[s, r]
+        | _ => .union #[s, r]
+    | "or-else" => infixOp 43 fun r _ => .branch .orElse #[s, r]
+    | "?" => if q < 55 && 55 ≤ mx then
+        (p.at_ (e+1) 127).flatMap fun (a, _, e) =>
+          if p.ts[e]? == some ":" then
+            (p.at_ (e+1) 55).flatMap fun (b, _, e) => p.more (.branch .cond #[s, a, b]) 55 e mx
+          else []
+      else []
+    | _ => []
+
+partial def prim (p : StratGrammar) (pos : Nat) : List (RStrat × Nat × Nat) :=
+  let t := p.ts.getD pos ""
+  let tok (i : Nat) := p.ts.getD i ""
+  let wrapped (mk : RStrat → Option RStrat) : List (RStrat × Nat × Nat) :=
+    if tok (pos+1) == "(" then
+      (p.at_ (pos+2) 127).filterMap fun (s, _, e) => if tok e == ")" then (mk s).map (·, 0, e+1) else none
+    else []
+  -- optional condition after a pattern
+  let suchThat (e : Nat) : List (Array SrcFrag × Nat) :=
+    (#[], e) :: if tok e == "s.t." then condsAt p.gr p.ts p.tab (e+1)
+      else if tok e == "such" && tok (e+1) == "that" then condsAt p.gr p.ts p.tab (e+2) else []
+  let test (k : Nat) := (p.tab.getD (pos+1) #[]).toList.flatMap fun it =>
+    (suchThat it.stop).map fun (cs, e) => (.test k it.t cs, 21, e)
+  let rew (k : Nat) := (p.tab.getD (pos+1) #[]).toList.flatMap fun it =>
+    (suchThat it.stop).flatMap fun (cs, e) => if tok e == "by" then
+      (p.usings (e+1)).map fun (us, e) => (.rew k it.t cs us, 21, e) else []
+  let fixed := match t with
+    | "fail" => [(.fail, 0, pos+1)]
+    | "idle" => [(.idle, 0, pos+1)]
+    | "all" => [(.app none false #[] #[], 0, pos+1)]
+    | "(" => (p.at_ (pos+1) 127).filterMap fun (s, _, e) => if tok e == ")" then some (s, 0, e+1) else none
+    | "top" => wrapped fun s => match s with
+        | .app l _ sub ss => some (.app l true sub ss)
+        | s => some s
+    | "one" => wrapped fun s => some (.one s)
+    | "not" => wrapped fun s => some (.branch .not #[s])
+    | "test" => wrapped fun s => some (.branch .test #[s])
+    | "try" => wrapped fun s => some (.branch .try #[s])
+    | "match" => test 0 | "xmatch" => test 1 | "amatch" => test 2
+    | "matchrew" => rew 0 | "xmatchrew" => rew 1 | "amatchrew" => rew 2
+    | _ => []
+  let calls := p.strats.toList.flatMap fun d =>
+    if d.name != t then [] else
+    if d.dom.isEmpty then
+      (if p.labels.contains t then [] else [(Strat.call t d.dom #[], 0, pos+1)])
+        ++ (if tok (pos+1) == "(" && tok (pos+2) == ")" then [(.call t d.dom #[], 0, pos+3)] else [])
+    else if tok (pos+1) == "(" then (p.args d.dom.toList (pos+2)).map fun (as, e) => (.call t d.dom as.toArray, 0, e)
+    else []
+  let apps := if !p.labels.contains t then [] else
+    let subs := if tok (pos+1) == "[" then p.subst (pos+2) else []
+    let base : List (Array (Term × Term) × Nat) := (#[], pos+1) :: subs
+    base.flatMap fun (σ, e) =>
+      (Strat.app (some t) false σ #[], 0, e) ::
+        if tok e == "{" then (p.list (e+1)).map fun (ss, e) => (.app (some t) false σ ss, 0, e) else []
+  fixed ++ calls ++ apps
+
+/-- `X <- t, ... ]` -/
+partial def subst (p : StratGrammar) (pos : Nat) : List (Array (Term × Term) × Nat) :=
+  (p.tab.getD pos #[]).toList.flatMap fun it =>
+    if !(it.t matches .var ..) || p.ts[it.stop]? != some "<-" then [] else
+    (p.tab.getD (it.stop+1) #[]).toList.flatMap fun jt =>
+      if jt.kind != it.kind then [] else match p.ts[jt.stop]? with
+      | some "]" => [(#[(it.t, jt.t)], jt.stop+1)]
+      | some "," => (p.subst (jt.stop+1)).map fun (r, e) => (#[(it.t, jt.t)] ++ r, e)
+      | _ => []
+
+/-- `s, ... }` -/
+partial def list (p : StratGrammar) (pos : Nat) : List (Array RStrat × Nat) :=
+  (p.at_ pos 127).flatMap fun (s, _, e) => match p.ts[e]? with
+    | some "}" => [(#[s], e+1)]
+    | some "," => (p.list (e+1)).map fun (r, e) => (#[s] ++ r, e)
+    | _ => []
+
+/-- `X using s, ...` -/
+partial def usings (p : StratGrammar) (pos : Nat) : List (Array (Term × RStrat) × Nat) :=
+  (p.tab.getD pos #[]).toList.flatMap fun it =>
+    if p.ts[it.stop]? != some "using" then [] else
+    (p.at_ (it.stop+1) 20).flatMap fun (s, _, e) =>
+      (if p.ts[e]? == some "," then (p.usings (e+1)).map fun (r, e) => (#[(it.t, s)] ++ r, e) else [])
+        ++ [(#[(it.t, s)], e)]
+
+/-- Arguments of a strategy call, up to the closing parenthesis. -/
+partial def args (p : StratGrammar) (dom : List String) (pos : Nat) : List (List Term × Nat) :=
+  match dom with
+  | [] => []
+  | s :: dom =>
+    let k := (p.gr.g.sort? s).map p.gr.g.kindOf
+    (p.tab.getD pos #[]).toList.flatMap fun it =>
+      if some it.kind != k then [] else
+      match p.ts[it.stop]?, dom with
+      | some ")", [] => [([it.t], it.stop+1)]
+      | some ",", _ :: _ => (p.args dom (it.stop+1)).map fun (r, e) => (it.t :: r, e)
+      | _, _ => []
+
+end
+end StratGrammar
+
+def fragP (g : Sig) (c : SrcFrag) : PFrag :=
+  match c with
+  | .eq a b => .eq (g.toP a) (g.toP b)
+  | .assign a b => .assign (g.toP a) (g.toP b)
+  | .rew a b => .rew (g.toP a) (g.toP b)
+  | .sort t s => .sort (g.toP t) g.sorts[s]!.name
+
 /-- A term that covers `pos .. stop`. -/
 def termAt (tab : Table) (pos stop : Nat) : Option Item := (tab.getD pos #[]).find? (·.stop == stop)
 
 def stmtAttrWords : List String :=
   ["label", "metadata", "nonexec", "owise", "otherwise", "print", "variant", "narrowing", "dnt", "latex"]
+
+/-- Take trailing attributes `[...]` off a statement. -/
+def splitAttrs (ts : Array String) : Array String × Array String :=
+  if ts.back? != some "]" then (ts, #[]) else
+  match (List.range ts.size).reverse.find? fun i => ts[i]! == "[" && closeBracket ts i == ts.size with
+  | some i => if i > 0 && stmtAttrWords.contains (ts.getD (i+1) "") then (ts.extract 0 i, ts.extract (i+1) (ts.size-1)) else (ts, #[])
+  | none => (ts, #[])
+
+/-- Strategy definition: `sd call := expression` or `csd ... if condition`. -/
+def parseDef (gr : Grammar) (strats : Array StratDecl) (labels : Std.HashSet String) (key : String)
+    (toks : Array String) : IO PDef := do
+  let mut ts := toks
+  let mut label := ""
+  if ts[0]? == some "[" && ts[2]? == some "]" && ts[3]? == some ":" then
+    label := ts[1]!
+    ts := ts.extract 4 ts.size
+  let (rest, attrs) := splitAttrs ts
+  ts := rest
+  if let some j := attrs.findIdx? (· == "label") then label := attrs.getD (j+1) ""
+  let metadata := match attrs.findIdx? (· == "metadata") with | some j => attrs.getD (j+1) "" | none => ""
+  let codes ← codesNow
+  let cond := key == "csd"
+  let body := ts
+  let read (gr : Grammar) : Option PDef :=
+    let ts := body
+    let tab := gr.table codes ts
+    let p : StratGrammar := { gr, strats, labels, ts, tab }
+    let g := gr.g
+    strats.findSome? fun d =>
+      if some d.name != ts[0]? then none else
+      let heads : List (List Term × Nat) :=
+        if d.dom.isEmpty then
+          [([], 1)] ++ (if ts[1]? == some "(" && ts[2]? == some ")" then [([], 3)] else [])
+        else if ts[1]? == some "(" then p.args d.dom.toList 2 else []
+      heads.findSome? fun (as, e) =>
+        if ts[e]? != some ":=" then none else
+        (p.at_ (e+1) 127).findSome? fun (s, _, e) =>
+          let mk (cs : Array SrcFrag) : PDef :=
+            { name := d.name, dom := d.dom, args := as.toArray.map g.toP, body := s.map g.toP (fragP g)
+              conds := cs.map (fragP g), label, metadata, nonexec := attrs.contains "nonexec" }
+          if e == ts.size then (if cond then none else some (mk #[]))
+          else if cond && ts[e]? == some "if" then (parseConds gr ts tab (e+1) ts.size).map mk else none
+  let gr' := gr.withOtf ts
+  match read gr <|> (if gr'.otf.isEmpty then none else read gr') with
+  | some d => return d
+  | none => fail s!"no parse for strategy definition\n{key} {" ".intercalate toks.toList} ."
+
+/-- Strategy declaration: `strat a b : S T @ U`. -/
+def parseStratDecl (toks : Array String) : IO (Array StratDecl) := do
+  let (ts, attrs) := splitAttrs toks
+  let some a := ts.findIdx? (· == "@") | fail "missing @ in strategy declaration"
+  let c := match ts.findIdx? (· == ":") with | some c => if c < a then c else a | none => a
+  let metadata := match attrs.findIdx? (· == "metadata") with | some j => attrs.getD (j+1) "" | none => ""
+  return (ts.extract 0 c).map fun name =>
+    { name, dom := sortNames (ts.extract (c+1) a), subj := (sortNameAt ts (a+1)).1, metadata }
 
 /-- Where a statement stops making sense, for error messages. -/
 def furthest (tab : Table) : Nat := (tab.getD 0 #[]).foldl (fun n it => max n it.stop) 0
@@ -346,7 +606,7 @@ def parseStmt (gr : Grammar) (key : String) (toks : Array String) : IO PStmt := 
 def stmtKeys : List String :=
   ["pr", "protecting", "ex", "extending", "us", "using", "inc", "including", "gb", "generated-by",
    "sort", "sorts", "subsort", "subsorts", "op", "ops", "var", "vars", "mb", "cmb", "eq", "cq", "ceq",
-   "rl", "crl", "sd", "csd", "strat", "strats", "msg", "msgs", "class", "subclass", "subclasses", "jbo"]
+   "rl", "crl", "sd", "csd", "strat", "strats", "dstrat", "msg", "msgs", "class", "subclass", "subclasses", "jbo"]
 
 def warnAt (line : Option Nat) (msg : String) : IO Unit := do
   let l := match line with | some n => s!"line {n}: " | none => ""
@@ -467,7 +727,12 @@ partial def mkFlat (mods : Array Mod) (sig : Sig) : IO Flat := do
   let mut vars : Std.HashMap String SortId := {}
   for (x, s) in mods.back!.vars do
     vars := vars.insert x (← liftE (sig.sort! s))
-  return { mods, sig, gram := Grammar.make sig vars }
+  let kinds (d : StratDecl) := (d.name, d.dom.map fun s => (sig.sort? s).map sig.kindOf)
+  let strats := mods.foldl (init := #[]) fun a m => m.strats.foldl (init := a) fun a d =>
+    if a.any fun e => kinds e == kinds d then a else a.push d
+  let labels := mods.foldl (init := ({} : Std.HashSet String)) fun h m => m.stmts.foldl (init := h) fun h s =>
+    if s.kind == .rl && s.label != "" then h.insert s.label else h
+  return { mods, sig, gram := Grammar.make sig vars, strats, labels }
 
 -- Module expressions
 
@@ -550,6 +815,7 @@ partial def paramMorph (ps : Array (String × ModExpr)) (args : Array ViewExpr) 
   let mut sortMap : Std.HashMap String String := {}
   let mut subs : Array ParamSub := #[]
   let mut ops : Array OpMap := #[]
+  let mut strats : Array StratMap := #[]
   let mut σ := #[]
   let mut params := #[]
   let mut bound := #[]
@@ -576,6 +842,7 @@ partial def paramMorph (ps : Array (String × ModExpr)) (args : Array ViewExpr) 
       for s in sorts do
         let s' := match w.sorts.find? (·.1 == s) with | some (_, b) => b | none => s
         sortMap := sortMap.insert s!"{x}${s}" (if tsorts.contains s' then s!"{x}${s'}" else s')
+      strats := strats ++ w.strats
       let vm : Morph := { ops := w.ops }
       for o in tops do
         let ty := typeSet g o.dom o.rng
@@ -594,7 +861,7 @@ partial def paramMorph (ps : Array (String × ModExpr)) (args : Array ViewExpr) 
       σ := σ.push (x, v, toTheory)
   let sm := sortMap
   let ss := subs
-  let f : Morph := { sort := fun s => match sm.get? s with | some t => t | none => substName ss s, ops }
+  let f : Morph := { sort := fun s => match sm.get? s with | some t => t | none => substName ss s, ops, strats }
   return (f, σ, params, bound, targets)
 
 /-- A view, possibly instantiated.  The `params` of an instantiated view are
@@ -631,7 +898,12 @@ partial def evalView (v : ViewExpr) : IO View := do
       sorts := w.sorts.map (fun (a, b) => (a, f.sort b)) ++ extra
       ops := (w.ops.map fun m => match m.term with
           | some (vs, u) => { m with term := some (vs, f.term u) }
-          | none => through m) ++ implicit }
+          | none => through m) ++ implicit
+      strats := w.strats.map (fun m => match m.expr with
+        | some (vs, e) => { m with expr := some (vs, f.strat e) }
+        | none => match f.strats.find? (·.name == m.to) with
+          | some n => { m with to := n.to, expr := n.expr }
+          | none => m) }
     db.modify fun d => { d with views := d.views.insert name r, derivedViews := d.derivedViews.push name }
     return r
 
@@ -650,17 +922,18 @@ partial def restrict (bn : String) (r : Renaming) : IO (Option Renaming) := do
   let m ← getMod bn
   let ms := (← closure m).push m
   let sorts := r.sorts.filter fun (a, b) => a != b && ms.any fun m => m.sorts.contains a
-  let ops := r.ops.filter fun o => ms.any fun m => m.ops.any fun d => ((Morph.mk id #[o] #[]).find d.name d.dom d.rng).isSome
+  let ops := r.ops.filter fun o => ms.any fun m => m.ops.any fun d => (({ ops := #[o] } : Morph).find d.name d.dom d.rng).isSome
   let labels := r.labels.filter fun (a, _) => ms.any fun m => m.stmts.any (·.label == a)
-  if sorts.isEmpty && ops.isEmpty && labels.isEmpty then return none
-  return some { sorts, ops, labels }
+  let strats := r.strats.filter fun s => ms.any fun m => m.strats.any fun d => (({ strats := #[s] } : Morph).findStrat d.name d.dom).isSome
+  if sorts.isEmpty && ops.isEmpty && labels.isEmpty && strats.isEmpty then return none
+  return some { sorts, ops, labels, strats }
 
 partial def renamed (bn : String) (r : Renaming) : IO String := do
   let name := (ModExpr.ren (.name (if (bn.splitOn " + ").length > 1 && !bn.contains '*' then s!"({bn})" else bn)) r).str
   if (← db.get).mods.contains name then return name
   let m ← getMod bn
   let map : Std.HashMap String String := r.sorts.foldl (fun h (a, b) => h.insert a b) {}
-  let f : Morph := { sort := fun s => map.getD s s, ops := r.ops, labels := r.labels }
+  let f : Morph := { sort := fun s => map.getD s s, ops := r.ops, labels := r.labels, strats := r.strats }
   store { f.mod m with name, nAuto := 0, imports := m.imports.map fun (md, i) => (md, .ren i r) }
 
 -- Reading modules
@@ -709,6 +982,7 @@ partial def declare (toks : Array Tok) (auto : Array (String × String)) : IO Un
           let d := if r.key.startsWith "msg" then { d with attrs := { d.attrs with ctor := true } } else d
           lastAttrs := lastAttrs.insert d.name d.attrs
           m := { m with ops := m.ops.push d }
+      | "strat" | "strats" | "dstrat" => m := { m with strats := m.strats ++ (← parseStratDecl ts) }
       | "var" | "vars" =>
         if let some c := ts.findIdx? (· == ":") then
           let s := (sortNameAt ts (c+1)).1
@@ -749,6 +1023,15 @@ partial def declare (toks : Array Tok) (auto : Array (String × String)) : IO Un
         warned := true
         warnAt (r.toks[0]?.map (·.line)) (toString e)
     | _ => pure ()
+  fl ← mkFlat (below.push m) sig
+  for r in raws do
+    if r.key == "sd" || r.key == "csd" then
+      try
+        let d ← parseDef fl.gram fl.strats fl.labels r.key (strs r.toks)
+        m := { m with defs := m.defs.push d }
+      catch e =>
+        warned := true
+        warnAt (r.toks[0]?.map (·.line)) (toString e)
   fl := { fl with mods := below.push m }
   db.modify fun d => { d with mods := d.mods.insert name m, flats := d.flats.insert name fl }
 
@@ -792,6 +1075,23 @@ partial def declareView (toks : Array Tok) : IO Unit := do
       if let some c := ts.findIdx? (· == ":") then
         let s := (sortNameAt ts (c+1)).1
         for x in ts.extract 0 c do vars := vars.push (x, s)
+    | "strat" =>
+      let some i := (List.range ts.size).reverse.find? fun i => ts[i]! == "to" | fail "missing `to` in view"
+      if ts[i+1]? == some "expr" then
+        let mapSort (s : String) := match v.sorts.find? (·.1 == bareSort s) with
+          | some (_, b) => if s.startsWith "[" then "[" ++ b ++ "]" else b
+          | none => s
+        let mut tv : Std.HashMap String SortId := {}
+        for (x, s) in vars do tv := tv.insert x (← liftE (tf.sig.sort! (mapSort s)))
+        let et := ts.extract (i+2) ts.size
+        let gr := (Grammar.make tf.sig tv).withOtf et
+        let p : StratGrammar := { gr, strats := tf.strats, labels := tf.labels, ts := et, tab := gr.table (← codesNow) et }
+        let some (e, _, _) := (p.at_ 0 127).find? fun (_, _, e) => e == et.size | fail s!"bad strategy expression in view {name}"
+        let xs := if ts[1]? == some "(" then ((splitAtTok (ts.extract 2 (i-1)) ",").map fun a => ((a.getD 0 "").splitOn ":").headD "") else #[]
+        v := { v with strats := v.strats.push { name := ts[0]!, expr := some (xs, e.map tf.sig.toP (fragP tf.sig)) } }
+      else
+        let r ← parseRenItem (#["strat"] ++ ts) {}
+        v := { v with strats := v.strats ++ r.strats }
     | "op" | "msg" =>
       let some i := (List.range ts.size).reverse.find? fun i => ts[i]! == "to" | fail "missing `to` in view"
       let codes ← codesNow

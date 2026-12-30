@@ -287,7 +287,7 @@ partial def cmp (g : Sig) (t u : Term) : Ordering :=
   match t, u with
   | .var c _ _ _, .var c' _ _ _ => compare c c'
   | .str _ a _, .str _ b _ => compare a b
-  | .qid _ a _ _, .qid _ b _ _ => compare a b
+  | .qid _ _ a _, .qid _ _ b _ => compare a b
   | .flt _ a _, .flt _ b _ => if a < b then .lt else if a == b then .eq else .gt
   | .iter _ n a _ _ _, .iter _ m b _ _ _ => (compare n m).then (g.cmp a b)
   | .app o as _ h _, .app _ bs _ h' _ =>

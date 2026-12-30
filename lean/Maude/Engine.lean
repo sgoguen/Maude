@@ -31,6 +31,8 @@ structure Eng where
   /-- statements by the head operator of the subject; `owise` ones last -/
   eqs : Array (Array Stmt) := #[]
   rls : Array (Array Stmt) := #[]
+  /-- rules with `nonexec`, which only strategies can use -/
+  rlsX : Array (Array Stmt) := #[]
   mbs : Array (Array Stmt) := #[]
   cnt : Counters
   memo : IO.Ref (Std.HashMap Term Term)
@@ -682,7 +684,12 @@ partial def matchTop {α : Type} (e : Eng) (withExt : Bool) (p : Pat) (s : Term)
     if o != o' || m < n then return none
     else if m == n then e.matchP q a σ (k · .whole)
     else match q with
-      | .var .. => e.matchP p s σ (k · .whole)
+      | .var .. =>
+        -- the variable takes as many as it can, then fewer and fewer
+        for j in [0:m - n + 1] do
+          let part := if j == 0 then s else e.g.mkIter o (m - j) a
+          if let some r ← e.matchP p part σ (k · (if j == 0 then .whole else .iter j)) then return some r
+        return none
       | _ => e.matchP q a σ (k · (.iter (m - n)))
   | .ground (.iter o n a _ _ _), .iter o' m b _ _ _ =>
     if o == o' && n ≤ m && a == b then k σ (if n == m then .whole else .iter (m - n)) else return none
@@ -1085,17 +1092,17 @@ partial def successors {α : Type} (e : Eng) (t : Term) (k : Stmt → Term → I
 
 /-- Arguments in which rules may be applied, with their positions.  Equal
     arguments of an AC operator are listed once. -/
-partial def subterms (e : Eng) (s : Term) : Array (Term × Nat) := Id.run do
+partial def subterms (e : Eng) (s : Term) (all : Bool := false) : Array (Term × Nat) := Id.run do
   match s with
   | .app o as _ _ _ =>
     let info := e.g.op o
     let mut r := #[]
     for i in [0:as.size] do
-      if info.frozen.contains (if info.assoc then min i 1 else i) then continue
+      if !all && info.frozen.contains (if info.assoc then min i 1 else i) then continue
       if info.assoc && info.comm && i > 0 && as[i]! == as[i-1]! then continue
       r := r.push (as[i]!, i)
     return r
-  | .iter o _ a _ _ _ => return if (e.g.op o).frozen.contains 0 then #[] else #[(a, 0)]
+  | .iter o _ a _ _ _ => return if !all && (e.g.op o).frozen.contains 0 then #[] else #[(a, 0)]
   | _ => return #[]
 
 partial def replaceArg (e : Eng) (s : Term) (i : Nat) (v : Term) : Term :=

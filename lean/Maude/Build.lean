@@ -336,7 +336,7 @@ def compileStmt (g : Sig) (codes : Std.HashMap String Nat) (s : PStmt) : Except 
     | .sort t s => .sort (compileRhs (norm t)).1 s
   return { kind := s.kind, label := s.label, vars := vs
            lhs := g.compilePat (occurrences l') (s.kind != .rl && conds.isEmpty) l'
-           rhs, nShared, conds, owise := s.owise, nonexec := s.nonexec || (vs.size > nBound && s.kind != .rl) || vs.size > nBound
+           rhs, nShared, nBound, conds, owise := s.owise, nonexec := s.nonexec || (vs.size > nBound && s.kind != .rl) || vs.size > nBound
            sort := ← if s.kind == .mb then g.sort! s.sort else pure 0
            srcL := l', srcR := r', srcC := raw
            metadata := s.metadata, marks := s.marks

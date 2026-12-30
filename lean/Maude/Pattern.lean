@@ -78,6 +78,10 @@ structure Stmt where
   rhs : Rhs := default
   conds : Array Frag := #[]
   nShared : Nat := 0
+  /-- variables from here on are not bound by matching -/
+  nBound : Nat := 0
+  /-- number of the statement in its module -/
+  uid : Nat := 0
   owise : Bool := false
   nonexec : Bool := false
   /-- sort of a membership axiom -/

@@ -137,6 +137,8 @@ structure Printer where
   g : Sig
   opts : PrintOpts := {}
   vars : Std.HashMap String SortId := {}
+  /-- rule labels; a strategy with such a name is printed with `()` -/
+  labels : Std.HashSet String := {}
 
 def unboundedPrec : Nat := 1000000
 
@@ -313,6 +315,51 @@ def cond (p : Printer) (cs : Array SrcFrag) : String :=
     | .assign l r => s!"{p.str l} := {p.str r}"
     | .sort t s => s!"{p.str t} : {p.g.sortName s}"
     | .rew l r => s!"{p.str l} => {p.str r}").toList
+
+/-- Strategy expression; also tells whether a space must follow. -/
+partial def stratAux (p : Printer) (s : Strat Term SrcFrag) (req : Nat) : String × Bool :=
+  let sub (s : Strat Term SrcFrag) (r : Nat) := (p.stratAux s r).1
+  let list (ss : Array (Strat Term SrcFrag)) := ", ".intercalate (ss.map (sub · unboundedPrec)).toList
+  let paren (prec : Nat) (t : String) (sp : Bool) := if req < prec then ("(" ++ t ++ ")", false) else (t, sp)
+  let such (cs : Array SrcFrag) := if cs.isEmpty then "" else " such that " ++ p.cond cs
+  let place (k : Nat) := if k == 0 then "" else if k == 1 then "x" else "a"
+  let suffix (s : Strat Term SrcFrag) (c : String) :=
+    let (t, sp) := p.stratAux s 0
+    (t ++ (if sp then " " else "") ++ c, false)
+  match s with
+  | .fail => ("fail", true)
+  | .idle => ("idle", true)
+  | .app l top σ ss =>
+    let t := match l with
+      | none => "all"
+      | some l => l
+        ++ (if σ.isEmpty then "" else "[" ++ ", ".intercalate (σ.map fun (x, t) => s!"{p.str x} <- {p.str t}").toList ++ "]")
+        ++ (if ss.isEmpty then "" else "{" ++ list ss ++ "}")
+    if top then (s!"top({t})", false) else (t, σ.isEmpty && ss.isEmpty)
+  | .call n _ as => if as.isEmpty && !p.labels.contains n then (n, true) else (n ++ "(" ++ ", ".intercalate (as.map p.str).toList ++ ")", false)
+  | .one s => (s!"one({sub s unboundedPrec})", false)
+  | .iter s z => suffix s (if z then "*" else "+")
+  | .seq ss => paren 39 (" ; ".intercalate (ss.map (sub · 39)).toList) true
+  | .union ss => paren 41 (" | ".intercalate (ss.map (sub · 41)).toList) true
+  | .branch k ss =>
+    let a := ss.getD 0 .fail
+    let b := ss.getD 1 .fail
+    match k with
+    | .not => (s!"not({sub a unboundedPrec})", false)
+    | .test => (s!"test({sub a unboundedPrec})", false)
+    | .try => (s!"try({sub a unboundedPrec})", false)
+    | .bang => suffix a "!"
+    | .orElse => paren 43 s!"{sub a 42} or-else {sub b 43}" true
+    | .cond => paren 55 s!"{sub a 54} ? {sub b unboundedPrec} : {sub (ss.getD 2 .fail) 55}" true
+  | .test k t cs => paren 21 s!"{place k}match {p.str t}{such cs}" true
+  | .rew k t cs us => paren 21 (s!"{place k}matchrew {p.str t}{such cs} by "
+      ++ ", ".intercalate (us.map fun (x, s) => s!"{p.str x} using {sub s 20}").toList) true
+
+def strat (p : Printer) (s : Strat Term SrcFrag) : String := (p.stratAux s unboundedPrec).1
+
+def stratDecl (d : StratDecl) : String :=
+  s!"strat {d.name} " ++ (if d.dom.isEmpty then "" else ": " ++ String.join (d.dom.map (· ++ " ")).toList)
+    ++ s!"@ {d.subj}" ++ (if d.metadata == "" then "" else s!" [metadata {d.metadata}]") ++ " ."
 
 /-- A statement as `show` and the tracer print it. -/
 def stmt (p : Printer) (s : Stmt) : String :=
