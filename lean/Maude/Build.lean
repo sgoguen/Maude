@@ -187,7 +187,7 @@ def buildOps (g : Sig) (decls : Array OpDecl) : Except String Sig := do
     let same := (byName.getD o.name #[]).filter (· != i)
     let std (s : Array Nat) := s == (Array.range o.arity).map (· + 1) ++ #[0]
     let mut o := { o with
-      assoc := a.assoc, comm := a.comm, idem := a.idem, iter := a.iter, memo := a.memo
+      assoc := a.assoc, comm := a.comm, idem := a.idem, iter := a.iter && o.arity == 1, memo := a.memo
       leftId := a.leftId || (a.comm && a.rightId), rightId := a.rightId || (a.comm && a.leftId)
       ctor := a.ctor, strat := a.strat.filter fun s => !std s
       frozen := a.frozen.getD #[], format := a.format
@@ -196,7 +196,13 @@ def buildOps (g : Sig) (decls : Array OpDecl) : Except String Sig := do
       adHoc := !same.isEmpty
       domOverloaded := same.any fun j => ops[j]!.domKind == o.domKind
       rngOverloaded := same.any fun j => ops[j]!.rngKind == o.rngKind }
-    if o.arity == 2 && !o.assoc && (o.comm || o.idem || a.leftId || a.rightId) || o.assoc then o := { o with strat := none }
+    if o.arity == 2 && !o.assoc && (o.comm || o.idem || a.leftId || a.rightId) || o.assoc then
+      if o.comm || o.assoc then
+        -- arguments that can change places are treated alike
+        let s := o.strat.getD #[]
+        let before := s.takeWhile (· == 0)
+        o := { o with strat := if s.isEmpty then none else if before.size == s.size then some #[0]
+          else if before.isEmpty then none else some #[0, 1, 2, 0] }
     match o.special with
     | .sortTest s => o := { o with pieces := #[.hole, .tok "::", .tok g.sorts[s]!.name], prec := 41, gather := #[41] }
     | _ => o := finishSyntax g o a.prec a.gather
@@ -301,7 +307,9 @@ def collapses (g : Sig) (t : Term) : Bool :=
 def compileStmt (g : Sig) (codes : Std.HashMap String Nat) (s : PStmt) : Except String Stmt := do
   let l ← g.toTerm codes s.lhs
   let r ← if s.kind == .mb then pure l else g.toTerm codes s.rhs
-  let mut vs := rawVars l #[]
+  -- variables are numbered in the order of the normal forms
+  let nf := g.normalize (fun _ => 0)
+  let mut vs := rawVars (nf l) #[]
   let mut raw : Array SrcFrag := #[]
   for c in s.conds do
     let f : SrcFrag ← match c with
@@ -311,11 +319,11 @@ def compileStmt (g : Sig) (codes : Std.HashMap String Nat) (s : PStmt) : Except 
       | .sort t s => pure (.sort (← g.toTerm codes t) (← g.sort! s))
     raw := raw.push f
     match f with
-    | .assign a _ => vs := rawVars a vs
-    | .rew _ b => vs := rawVars b vs
+    | .assign a _ => vs := rawVars (nf a) vs
+    | .rew _ b => vs := rawVars (nf b) vs
     | _ => pure ()
   let nBound := vs.size
-  vs := rawVars r vs
+  vs := rawVars (nf r) vs
   let vs' := vs
   let norm := g.normalize (slotIn vs')
   let l' := norm l

@@ -31,7 +31,7 @@ def mkEng (f : Flat) : IO Eng := do
   mbs := mbs.map fun ms => (ms.toList.mergeSort fun a b => g.sorts[a.sort]!.pos ≥ g.sorts[b.sort]!.pos).toArray
   return { g, eqs, rls, mbs
            cnt := { eq := ← IO.mkRef 0, rl := ← IO.mkRef 0, mb := ← IO.mkRef 0 }
-           memo := ← IO.mkRef {}, nextRule := ← IO.mkRef (Array.replicate n 0), counter := ← IO.mkRef 0
+           memo := ← IO.mkRef {}, nextRule := ← IO.mkRef (Array.replicate n 0), counter := ← IO.mkRef {}
            unrew := ← IO.mkRef {} }
 
 namespace Eng
@@ -43,9 +43,15 @@ def clear (e : Eng) : IO Unit := do
 
 def resetRules (e : Eng) : IO Unit := do
   e.nextRule.set (Array.replicate e.g.ops.size 0)
-  e.counter.set 0
+  e.counter.set {}
 
 end Eng
+
+/-- Reduce a term given by the user.  Equal subterms are reduced once. -/
+def Eng.start (e : Eng) (t : Term) : IO Term := do
+  let vs := t.vars #[]
+  let (r, _) := Sig.compileRhs (e.g.normalize (slotIn vs) t)
+  e.evalNew r vs (← IO.mkRef {})
 
 inductive SearchType where | one | plus | star | bang | hash
   deriving Inhabited, BEq

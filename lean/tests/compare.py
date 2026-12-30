@@ -28,9 +28,14 @@ def blocks(text):
         lines = part.split("\n")
         # keep the lines that belong to the command's own answer
         keep = []
+        warn = False
         for l in lines:
+            if warn and l.startswith("    "):
+                continue
+            warn = False
             if re.match(r"(Warning|Advisory|Bye|f?mod |f?th |view |sort |op |endf?m|Maude>)", l):
                 if re.match(r"(Warning|Advisory)", l):
+                    warn = True
                     continue
                 break
             keep.append(l)

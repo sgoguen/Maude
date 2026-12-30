@@ -196,7 +196,7 @@ partial def term (p : Printer) (t : Term) (req : Nat) (lc : Nat) (lk : Option So
     else body
   match t with
   | .var _ n s _ => put (if p.opts.aliases && p.vars.get? n == some s then n else s!"{n}:{g.sortName s}")
-  | .str o s _ => wrap (p.opts.disambig) (g.op o) (put (quoteStr s))
+  | .str o s _ => wrap (p.opts.disambig || (!rangeKnown && !(g.opsByName.getD (quoteStr s) #[]).isEmpty)) (g.op o) (put (quoteStr s))
   | .qid o _ s _ => wrap (p.opts.disambig || (!rangeKnown && !(g.opsByName.getD ("'" ++ s) #[]).isEmpty)) (g.op o) (put ("'" ++ s))
   | .flt o f _ => wrap (p.opts.disambig || (!rangeKnown && !(g.opsByName.getD (floatToString f) #[]).isEmpty)) (g.op o) (put (floatToString f))
   | .iter o n a _ _ _ =>

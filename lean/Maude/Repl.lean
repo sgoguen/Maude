@@ -220,7 +220,7 @@ def reduceCmd (r : Repl) (ts : Array String) : IO Unit := do
   e.clear
   if (← r.flags).clearRules then e.resetRules
   let start ← IO.monoMsNow
-  let u ← e.reduce (f.sig.normalize (fun _ => 0) t)
+  let u ← e.start t
   r.stats e start
   r.result f u
 
@@ -249,11 +249,12 @@ def rewriteCmd (r : Repl) (frew : Bool) (ts : Array String) : IO Unit := do
 /-- Variables, pattern and condition of a `search` or `match` command. -/
 def pattern (g : Sig) (l : Term) (cs : Array SrcFrag) :
     Array Term × Term × Array Frag × Array SrcFrag := Id.run do
-  let mut vs := rawVars l #[]
+  let nf := g.normalize (fun _ => 0)
+  let mut vs := rawVars (nf l) #[]
   for c in cs do
     match c with
-    | .assign a _ => vs := rawVars a vs
-    | .rew _ b => vs := rawVars b vs
+    | .assign a _ => vs := rawVars (nf a) vs
+    | .rew _ b => vs := rawVars (nf b) vs
     | _ => pure ()
   let vs' := vs
   let norm := g.normalize (slotIn vs')

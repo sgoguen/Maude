@@ -400,7 +400,12 @@ where
       else if ts[p]? == some "*" then
         let q := closeBracket ts (p+1)
         let mut r : Renaming := {}
-        for it in splitAtTok (ts.extract (p+2) (q-1)) "," do
+        let parts := splitAtTok (ts.extract (p+2) (q-1)) ","
+        -- a comma can also be part of an operator name
+        let items := parts.foldl (init := (#[] : Array (Array String))) fun a it =>
+          if a.isEmpty || (it.size > 1 && ["sort", "class", "op", "msg", "label", "strat", "attr"].contains it[0]!) then a.push it
+          else a.modify (a.size-1) (·.push "," ++ it)
+        for it in items do
           r ← parseRenItem it r
         e := .ren e r
         p := q

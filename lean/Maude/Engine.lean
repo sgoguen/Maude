@@ -36,7 +36,8 @@ structure Eng where
   memo : IO.Ref (Std.HashMap Term Term)
   /-- next rule to try for each operator (`rewrite` is fair between rules) -/
   nextRule : IO.Ref (Array Nat)
-  counter : IO.Ref Nat
+  /-- next value of each `COUNTER` operator -/
+  counter : IO.Ref (Std.HashMap OpId Nat)
   /-- terms known to have no rewrite by a rule at the top -/
   unrew : IO.Ref (Std.HashSet Term)
   /-- called at every rewrite, with the term, the substitution and the
@@ -624,6 +625,27 @@ where
       σ := σ.set! vs[i]!.idx t
     return some (σ, expand ts rest)
 
+/-- A pattern `X * ... * X` whose variable matters nowhere else takes all
+    arguments that occur often enough at once. -/
+partial def nonLinear (e : Eng) (o : OpId) (p : Pat) (ss : Array Term) (nf : Bool) (σ : Subst) :
+    Option (Subst × Array Term) := do
+  let .acu _ gs al vs true := p | none
+  if !(gs.isEmpty && al.isEmpty && vs.size == 1) then none
+  let x := vs[0]!
+  if x.mult < 2 || x.takeId || !(x.unit || x.limit) || !isUnbound σ[x.idx]! then none
+  let (ts, ms) := runs ss
+  let mut got := Array.replicate ts.size 0
+  let mut rest := ms
+  for i in [0:ts.size] do
+    if ms[i]! ≥ x.mult && e.g.leq ts[i]!.sort x.sort then
+      let n := if x.unit then 1 else ms[i]! / x.mult
+      got := got.set! i n
+      rest := rest.set! i (ms[i]! - n * x.mult)
+      if x.unit then break
+  let as := expand ts got
+  if as.isEmpty then none
+  return (σ.set! x.idx (e.g.mkFlat o as nf), expand ts rest)
+
 /-- Match at the top of a subject, allowing part of an associative or
     iterated operator's arguments to stay unmatched. -/
 partial def matchTop {α : Type} (e : Eng) (withExt : Bool) (p : Pat) (s : Term) (σ : Subst)
@@ -638,6 +660,8 @@ partial def matchTop {α : Type} (e : Eng) (withExt : Bool) (p : Pat) (s : Term)
     else e.matchP p s σ (k · .whole)
   | .acu o gs al vs gr, .app o' ss _ _ _ =>
     if o == o' then
+      if let some (σ, rest) := e.nonLinear o p ss s.isNF σ then
+        if let some r ← k σ (if rest.isEmpty then .whole else .acu rest) then return some r
       e.matchAcu o (e.g.op o) s.isNF gs al vs gr ss (some (ss.size - 2)) σ fun σ rest =>
         k σ (if rest.isEmpty then .whole else .acu rest)
     else e.matchP p s σ (k · .whole)
@@ -822,7 +846,7 @@ partial def go (e : Eng) (st : State) : IO Term := do
     | t => return t
   | .strat t [] => e.finish t
   | .strat t (0 :: rest) =>
-    match ← e.step t with
+    match ← e.step t (!rest.isEmpty) with
     | some st => e.go st
     | none => e.go (.strat t rest)
   | .strat t (i :: rest) =>
@@ -871,7 +895,7 @@ partial def truth (e : Eng) (t : Term) : Option Bool :=
   | _ => none
 
 /-- One equational step at the top of a term whose arguments are reduced. -/
-partial def step (e : Eng) (t : Term) : IO (Option State) := do
+partial def step (e : Eng) (t : Term) (noOwise : Bool := false) : IO (Option State) := do
   let o := match t with | .app o .. => o | .iter o .. => o | _ => 0
   let info := e.g.op o
   if info.special != .none then
@@ -881,6 +905,7 @@ partial def step (e : Eng) (t : Term) : IO (Option State) := do
       return some (.red r)
   let ext := info.assoc || info.iter
   for q in e.eqs[o]! do
+    if noOwise && q.owise then continue
     let σ0 := Array.replicate q.vars.size unbound
     if !ext && q.conds.isEmpty then
       match fast e.g q.lhs t σ0 with
@@ -1105,7 +1130,7 @@ end
 def ruleTurn (e : Eng) (s : Term) : IO (Option Term) := do
   let some o := s.head? | return none
   if (e.g.op o).special == .counter then
-    let n ← e.counter.modifyGet fun n => (n, n + 1)
+    let n ← e.counter.modifyGet fun c => let n := c.getD o 0; (n, c.insert o (n + 1))
     if let some h := e.hook then
       if let some r := e.g.natTerm n then h .builtinRl s #[] r
     count e.cnt.rl

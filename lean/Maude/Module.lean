@@ -54,6 +54,14 @@ namespace Morph
 def sortK (f : Morph) (s : String) : String :=
   if s.startsWith "[" then "[" ++ f.sort (bareSort s) ++ "]" else f.sort s
 
+/-- Names of parameterized constants, such as `empty{X}`, are mapped like
+    sort names. -/
+def constName (f : Morph) (n : String) : String :=
+  if n.endsWith "`}" && !n.startsWith "`" then
+    let q := f.sort (n.replace "`" "")
+    ((q.replace "{" "`{").replace "}" "`}").replace "," "`,"
+  else n
+
 /-- The mapping that applies to an operator, if any. -/
 def find (f : Morph) (name : String) (dom : Array String) (rng : String) : Option OpMap :=
   let fits (m : OpMap) : Bool := m.name == name && match m.type with
@@ -80,7 +88,7 @@ partial def term (f : Morph) (t : PTerm) : PTerm :=
     let d' := d.map f.sortK
     let r' := f.sortK r
     match f.find n d r with
-    | none => .op n d' r' as
+    | none => .op (if as.isEmpty then f.constName n else n) d' r' as
     | some m => match m.term with
       | none => .op m.to d' r' as
       | some (vs, u) =>
@@ -120,7 +128,7 @@ def decl (f : Morph) (d : OpDecl) : OpDecl :=
         prec := m.prec
         gather := m.gather
         format := m.format } }
-  | none => d'
+  | none => if d.dom.isEmpty then { d' with name := f.constName d.name } else d'
 
 /-- Everything a module declares itself, under a map. -/
 def mod (f : Morph) (m : Mod) : Mod :=
@@ -164,19 +172,49 @@ partial def substName (ps : Array ParamSub) (s : String) : String :=
       p := e
     return r
 
-partial def substView (σ : Array (String × ViewExpr)) (v : ViewExpr) : ViewExpr :=
-  match v with
-  | .param s => match σ.find? (·.1 == s) with | some (_, w) => w | none => v
-  | .view _ => v
-  | .inst v as => .inst (substView σ v) (as.map (substView σ))
+/-- Replacements for parameters.  The flag tells that the argument is a view
+    to a theory; the result of `M{X}` is then `M{V}{X}`, since the parameter
+    of the view's target still has to be bound. -/
+abbrev ParamArgs := Array (String × ViewExpr × Bool)
 
-partial def substMod (σ : Array (String × ViewExpr)) (e : ModExpr) : ModExpr :=
+mutual
+/-- Replace parameters in a list of arguments; also returns the parameters
+    that have to be bound in a second step. -/
+partial def substArgs (σ : ParamArgs) (as : Array ViewExpr) : Array ViewExpr × Array ViewExpr :=
+  as.foldl (init := (#[], #[])) fun (r, kept) a =>
+    match a with
+    | .param s => match σ.find? (·.1 == s) with
+      | some (_, w, stays) => (r.push w, if stays then kept.push a else kept)
+      | none => (r.push a, kept)
+    | v => (r.push (substView σ v), kept)
+
+partial def substView (σ : ParamArgs) (v : ViewExpr) : ViewExpr :=
+  match v with
+  | .param s => match σ.find? (·.1 == s) with | some (_, w, _) => w | none => v
+  | .view _ => v
+  | .inst v as =>
+    let (as, kept) := substArgs σ as
+    let r := .inst (substView σ v) as
+    if kept.isEmpty then r else .inst r kept
+end
+
+partial def substMod (f : Morph) (σ : ParamArgs) (e : ModExpr) : ModExpr :=
   match e with
   | .name _ => e
   | .par .. => e
-  | .inst e as => .inst (substMod σ e) (as.map (substView σ))
-  | .ren e r => .ren (substMod σ e) r
-  | .sum es => .sum (es.map (substMod σ))
+  | .inst e as =>
+    let (as, kept) := substArgs σ as
+    let r := .inst (substMod f σ e) as
+    if kept.isEmpty then r else .inst r kept
+  | .ren e r => 
+    -- names in the renaming mention the parameters too
+    let ty (t : Option TypeSet) := t.map fun ss => ss.map fun s => s.map f.sort
+    .ren (substMod f σ e) { r with
+      sorts := r.sorts.map fun (a, b) => (f.sort a, f.sort b)
+      ops := r.ops.map fun m => { m with
+        name := f.constName m.name, to := f.constName m.to, type := ty m.type
+        typeSrc := m.typeSrc.map fun (d, s) => (d.map f.sortK, f.sortK s) } }
+  | .sum es => .sum (es.map (substMod f σ))
 
 /-! ### Statements -/
 
@@ -476,7 +514,7 @@ partial def evalMod (e : ModExpr) : IO String := do
     if m.params.size != args.size then fail s!"module {bn} takes {m.params.size} parameters"
     let (f, σ, params, bound, targets) ← paramMorph m.params args
     let fm := f.mod m
-    let imports := targets.map (fun t => ("including", t)) ++ m.imports.map fun (md, i) => (md, substMod σ i)
+    let imports := targets.map (fun t => ("including", t)) ++ m.imports.map fun (md, i) => (md, substMod f σ i)
     store { fm with name, params, bound := mergeParams bound m.bound, imports, nAuto := 0 }
 
 partial def mergeParams (a b : Array (String × ModExpr)) : Array (String × ModExpr) :=
@@ -508,7 +546,7 @@ partial def typeSet (g : Sig) (dom : Array String) (rng : String) : TypeSet :=
     parameters, the parameters of the context that are used, and the target
     modules to import. -/
 partial def paramMorph (ps : Array (String × ModExpr)) (args : Array ViewExpr) :
-    IO (Morph × Array (String × ViewExpr) × Array (String × ModExpr) × Array (String × ModExpr) × Array ModExpr) := do
+    IO (Morph × ParamArgs × Array (String × ModExpr) × Array (String × ModExpr) × Array ModExpr) := do
   let mut sortMap : Std.HashMap String String := {}
   let mut subs : Array ParamSub := #[]
   let mut ops : Array OpMap := #[]
@@ -528,7 +566,7 @@ partial def paramMorph (ps : Array (String × ModExpr)) (args : Array ViewExpr) 
       for o in copy.ops do ops := ops.push { name := o.to, to := s!"{y}${o.name}" }
       subs := subs.push { name := x, arg := y }
       bound := mergeParams bound #[(y, t)]
-      σ := σ.push (x, .param y)
+      σ := σ.push (x, .param y, false)
     | v =>
       let w ← evalView v
       let target ← getMod (← evalMod w.target)
@@ -553,7 +591,7 @@ partial def paramMorph (ps : Array (String × ModExpr)) (args : Array ViewExpr) 
       if toTheory then params := params.push (x, w.target)
       else targets := targets.push w.target
       bound := mergeParams bound w.params
-      σ := σ.push (x, if toTheory then .inst v #[.param x] else v)
+      σ := σ.push (x, v, toTheory)
   let sm := sortMap
   let ss := subs
   let f : Morph := { sort := fun s => match sm.get? s with | some t => t | none => substName ss s, ops }
@@ -574,10 +612,26 @@ partial def evalView (v : ViewExpr) : IO View := do
     -- a view from a theory to a theory leaves its parameter to be bound
     if w.params.isEmpty && args.all (fun a => a matches .param _) then return { w with name }
     let (f, σ, params, bound, _) ← paramMorph w.params args
+    let extra := (← theoryParts (← evalMod w.source)).1.filterMap fun s =>
+      if w.sorts.any (·.1 == s) || f.sort s == s then none else some (s, f.sort s)
+    -- operators can go to operators of a parameter, which are mapped again
+    let through (m : OpMap) : OpMap :=
+      match f.ops.find? fun n => n.name == m.to && (match m.type, n.type with | some a, some b => a.size == b.size | _, _ => true) with
+      | some n => { m with to := n.to, term := n.term }
+      | none => { m with to := f.constName m.to }
+    let g := (← flatten (← evalMod w.source)).sig
+    let vm : Morph := { ops := w.ops }
+    let implicit := (← theoryParts (← evalMod w.source)).2.filterMap fun o =>
+      if (vm.find o.name o.dom o.rng).isSome then none else
+      let m : OpMap := { name := o.name, to := o.name, type := some (typeSet g o.dom o.rng) }
+      let m' := through m
+      if m'.to == m.to && m'.term.isNone then none else some m'
     let r : View := { w with
-      name, params := mergeParams params bound, target := substMod σ w.target
-      sorts := w.sorts.map fun (a, b) => (a, f.sort b)
-      ops := w.ops.map fun m => { m with term := m.term.map fun (vs, u) => (vs, f.term u) } }
+      name, params := mergeParams params bound, target := substMod f σ w.target
+      sorts := w.sorts.map (fun (a, b) => (a, f.sort b)) ++ extra
+      ops := (w.ops.map fun m => match m.term with
+          | some (vs, u) => { m with term := some (vs, f.term u) }
+          | none => through m) ++ implicit }
     db.modify fun d => { d with views := d.views.insert name r, derivedViews := d.derivedViews.push name }
     return r
 
@@ -688,6 +742,7 @@ partial def declare (toks : Array Tok) (auto : Array (String × String)) : IO Un
     match r.key with
     | "eq" | "ceq" | "cq" | "rl" | "crl" | "mb" | "cmb" =>
       try
+        if r.key.endsWith "rl" && key.startsWith "f" then fail "rules are not allowed in functional modules"
         let s ← parseStmt fl.gram r.key (strs r.toks)
         m := { m with stmts := m.stmts.push s }
       catch e =>
