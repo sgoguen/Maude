@@ -84,7 +84,7 @@ structure PrintOpts where
   mixfix : Bool := true
   parens : Bool := false
   flat : Bool := true
-  aliases : Bool := false
+  aliases : Bool := true
   format : Bool := true
   number : Bool := true
   rat : Bool := true
@@ -92,8 +92,7 @@ structure PrintOpts where
   deriving Inhabited
 
 def quoteStr (s : String) : String :=
-  let f (acc : String × Bool) (c : Char) : String := acc.1.push c
-  let _ := f
+  let octal (n : Nat) : String := s!"\\{n / 64}{n / 8 % 8}{n % 8}"
   let cs := s.toList
   let rec go : List Char → String → String
     | [], acc => acc
@@ -103,14 +102,9 @@ def quoteStr (s : String) : String :=
         | '"' => acc ++ "\\\"" | '\\' => acc ++ "\\\\" | '\n' => acc ++ "\\n" | '\t' => acc ++ "\\t"
         | '\r' => acc ++ "\\r"
         | _ =>
-          if n == 7 then acc ++ "\\a" else if n == 8 then acc ++ "\\b" else if n == 12 then acc ++ "\\f" else if n == 11 then acc ++ "\\v"
-          else if n < 32 || n == 127 then
-            -- a digit that follows would be read as part of the escape
-            let ds := Nat.toDigits 8 n
-            let ds := match cs with
-              | d :: _ => if d.isDigit then List.replicate (3 - ds.length) '0' ++ ds else ds
-              | [] => ds
-            acc ++ "\\" ++ String.mk ds
+          if n ≥ 127 then acc ++ octal n
+          else if n == 7 then acc ++ "\\a" else if n == 8 then acc ++ "\\b" else if n == 12 then acc ++ "\\f" else if n == 11 then acc ++ "\\v"
+          else if n < 32 then acc ++ octal n
           else acc.push c
       go cs acc
   "\"" ++ go cs "" ++ "\""
@@ -323,12 +317,17 @@ def cond (p : Printer) (cs : Array SrcFrag) : String :=
 /-- A statement as `show` and the tracer print it. -/
 def stmt (p : Printer) (s : Stmt) : String :=
   let c := !s.srcC.isEmpty
+  let l := if s.label == "" then "" else s!" [{s.label}] :"
   let body := match s.kind with
-    | .eq => s!"{if c then "ceq" else "eq"} {p.str s.srcL} = {p.str s.srcR}"
-    | .rl => s!"{if c then "crl" else "rl"} {p.str s.srcL} => {p.str s.srcR}"
-    | .mb => s!"{if c then "cmb" else "mb"} {p.str s.srcL} : {p.g.sortName s.sort}"
-  let attrs := (if s.owise then ["owise"] else []) ++ (if s.nonexec then ["nonexec"] else [])
-    ++ (if s.label != "" then [s!"label {s.label}"] else [])
+    | .eq => s!"{if c then "ceq" else "eq"}{l} {p.str s.srcL} = {p.str s.srcR}"
+    | .rl => s!"{if c then "crl" else "rl"}{l} {p.str s.srcL} => {p.str s.srcR}"
+    | .mb => s!"{if c then "cmb" else "mb"}{l} {p.str s.srcL} : {p.g.sortName s.sort}"
+  let attrs := (if s.nonexec then ["nonexec"] else []) ++ (if s.owise then ["owise"] else []) ++ s.marks
+    ++ (if s.metadata != "" then [s!"metadata {s.metadata}"] else [])
+    ++ (match s.print with
+      | none => []
+      | some is => ["print" ++ String.join (is.map fun i => " " ++ match i with
+          | .inl t => quoteStr t | .inr v => p.str v).toList])
   body ++ (if c then " if " ++ p.cond s.srcC else "")
     ++ (if attrs.isEmpty then "" else " [" ++ " ".intercalate attrs ++ "]") ++ " ."
 

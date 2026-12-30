@@ -53,6 +53,18 @@ structure Flags where
   trace : Bool := false
   clearRules : Bool := true
   print : PrintOpts := {}
+  /-- `print` attributes of statements -/
+  attr : Bool := false
+  attrNewline : Bool := true
+  attrSelect : Bool := false
+  traceRewrite : Bool := true
+  traceBody : Bool := true
+  traceSubst : Bool := true
+  traceEq : Bool := true
+  traceRl : Bool := true
+  traceMb : Bool := true
+  traceBuiltin : Bool := true
+  traceSelect : Bool := false
   deriving Inhabited
 
 structure World where
@@ -61,6 +73,8 @@ structure World where
   saved : Saved := .none
   graph : Option (Flat × Eng × Graph) := none
   loaded : Array String := #[]
+  attrIds : List String := []
+  traceIds : List String := []
 
 structure Repl where
   w : IO.Ref World
@@ -79,14 +93,54 @@ def flags (r : Repl) : IO Flags := return (← r.w.get).flags
 def printer (r : Repl) (f : Flat) : IO Printer :=
   return { g := f.sig, opts := (← r.flags).print, vars := f.gram.vars }
 
+/-- Values of variables, one per line. -/
+def subst (p : Printer) (vs : Array Term) (σ : Subst) : String :=
+  if vs.isEmpty then "empty substitution\n" else
+  String.join ((List.range vs.size).map fun i =>
+    s!"{p.str vs[i]!} --> {if isUnbound σ[i]! then "(unbound)" else p.str σ[i]!}\n")
+
+/-- Report a rewrite: `print` attributes and tracing. -/
+def event (r : Repl) (p : Printer) (ev : Event) (t : Term) (σ : Subst) (u : Term) : IO Unit := do
+  let w ← r.w.get
+  let fl := w.flags
+  let name := match t.head? with | some o => (p.g.op o).name | none => ""
+  let q := match ev with | .eq q | .rl q | .mb q => some q | _ => none
+  if fl.attr then
+    if let some q := q then
+      if let some is := q.print then
+        if !fl.attrSelect || (q.label != "" && w.attrIds.contains q.label) || w.attrIds.contains name then
+          say (String.join (is.map fun i => match i with
+            | .inl s => s
+            | .inr v => match q.vars.findIdx? (· == v) with
+              | some i => p.str σ[i]!
+              | none => p.str v).toList ++ (if fl.attrNewline then "\n" else ""))
+  if !fl.trace then return
+  if fl.traceSelect && !(w.traceIds.contains name || (q.any fun q => q.label != "" && w.traceIds.contains q.label)) then return
+  let body (kind : String) (q : Stmt) : String :=
+    if fl.traceBody then s!"*********** {kind}\n{p.stmt q}\n" ++ (if fl.traceSubst then subst p q.vars σ else "")
+    else if q.label == "" then s!"(unlabeled {kind})\n" else q.label ++ "\n"
+  let change := if fl.traceRewrite then s!"{p.str t}\n--->\n{p.str u}\n" else ""
+  match ev with
+  | .eq q => if fl.traceEq then say (body "equation" q ++ change)
+  | .rl q => if fl.traceRl then say (body "rule" q ++ change)
+  | .mb q => if fl.traceMb then
+      say (body "membership axiom" q ++ s!"{p.g.sortName t.sort}: {p.str t} becomes {p.g.sortName u.sort}\n")
+  | .builtinEq => if fl.traceEq && fl.traceBuiltin then
+      say ((if fl.traceBody then "*********** equation\n" else "") ++ s!"(built-in equation for symbol {name})\n" ++ change)
+  | .builtinRl => if fl.traceRl && fl.traceBuiltin then
+      say ((if fl.traceBody then "*********** rule\n" else "") ++ s!"(built-in rule for symbol {name})\n" ++ change)
+
 def engFor (r : Repl) (n : String) (f : Flat) : IO Eng := do
-  let tr := (← r.flags).trace
+  let fl ← r.flags
+  let hook := if fl.trace || fl.attr then
+      let p : Printer := { g := f.sig, opts := fl.print, vars := f.gram.vars }
+      some (r.event p) else none
   match (← r.w.get).engs.get? n with
-  | some e => return { e with trace := tr }
+  | some e => return { e with hook }
   | none =>
     let e ← mkEng f
     r.w.modify fun w => { w with engs := w.engs.insert n e }
-    return { e with trace := tr }
+    return { e with hook }
 
 /-- Split off `in M :`; returns the module and the rest. -/
 def inModule (ts : Array String) : IO (String × Array String) := do
@@ -121,8 +175,10 @@ def limitStr : Option Nat × Option Nat → String
 
 def parseIn (f : Flat) (ts : Array String) : IO Term := do
   if ts.isEmpty then fail "no term"
-  let tab := f.gram.table (← codesNow) ts
-  match termAt tab 0 ts.size with
+  let codes ← codesNow
+  let tab := f.gram.table codes ts
+  let gr := f.gram.withOtf ts
+  match termAt tab 0 ts.size <|> (if gr.otf.isEmpty then none else termAt (gr.table codes ts) 0 ts.size) with
   | some it => return it.t
   | none =>
     let n := furthest tab
@@ -157,14 +213,14 @@ def result (r : Repl) (f : Flat) (t : Term) : IO Unit := do
 def reduceCmd (r : Repl) (ts : Array String) : IO Unit := do
   let (m, ts) ← inModule ts
   let f ← flatten m
-  let t := f.sig.normalize (fun _ => 0) (← parseIn f ts)
+  let t := f.sig.tidy (← parseIn f ts)
   let e ← r.engFor m f
   let p ← r.printer f
   r.echo s!"reduce in {m} : {p.str t} ."
   e.clear
   if (← r.flags).clearRules then e.resetRules
   let start ← IO.monoMsNow
-  let u ← e.reduce t
+  let u ← e.reduce (f.sig.normalize (fun _ => 0) t)
   r.stats e start
   r.result f u
 
@@ -183,12 +239,12 @@ def rewriteCmd (r : Repl) (frew : Bool) (ts : Array String) : IO Unit := do
   let (lim, ts) := limits ts
   let (m, ts) ← inModule ts
   let f ← flatten m
-  let t := f.sig.normalize (fun _ => 0) (← parseIn f ts)
+  let t := f.sig.tidy (← parseIn f ts)
   let e ← r.engFor m f
   let p ← r.printer f
   r.echo s!"{if frew then "frewrite" else "rewrite"} {limitStr lim}in {m} : {p.str t} ."
   if (← r.flags).clearRules then e.resetRules
-  r.runRew e f t (if frew then some (lim.2.getD 1) else none) lim.1
+  r.runRew e f (f.sig.normalize (fun _ => 0) t) (if frew then some (lim.2.getD 1) else none) lim.1
 
 /-- Variables, pattern and condition of a `search` or `match` command. -/
 def pattern (g : Sig) (l : Term) (cs : Array SrcFrag) :
@@ -216,8 +272,8 @@ def pattern (g : Sig) (l : Term) (cs : Array SrcFrag) :
 /-- Split `l SEP r such that c`. -/
 def parsePair (f : Flat) (seps : List String) (ts : Array String) :
     IO (Term × String × Term × Array SrcFrag) := do
-  let tab := f.gram.table (← codesNow) ts
-  let r := (tab.getD 0 #[]).findSome? fun it =>
+  let codes ← codesNow
+  let read (gr : Grammar) := let tab := gr.table codes ts; (tab.getD 0 #[]).findSome? fun it =>
     match ts[it.stop]? with
     | none => none
     | some sep => if !seps.contains sep then none else
@@ -227,15 +283,11 @@ def parsePair (f : Flat) (seps : List String) (ts : Array String) :
         else
           let c := if ts[jt.stop]? == some "s.t." then some (jt.stop+1)
             else if ts[jt.stop]? == some "such" && ts[jt.stop+1]? == some "that" then some (jt.stop+2) else none
-          c.bind fun c => (parseConds f.gram ts tab c ts.size).map fun cs => (it.t, sep, jt.t, cs)
-  match r with
+          c.bind fun c => (parseConds gr ts tab c ts.size).map fun cs => (it.t, sep, jt.t, cs)
+  let gr := f.gram.withOtf ts
+  match read f.gram <|> (if gr.otf.isEmpty then none else read gr) with
   | some x => return x
   | none => fail s!"no parse for command\n{" ".intercalate ts.toList}"
-
-def subst (p : Printer) (vs : Array Term) (σ : Subst) : String :=
-  if vs.isEmpty then "empty substitution\n" else
-  String.join ((List.range vs.size).map fun i =>
-    s!"{p.str vs[i]!} --> {if isUnbound σ[i]! then "(unbound)" else p.str σ[i]!}\n")
 
 /-- What is needed to run a search again when it is continued. -/
 structure SearchJob where
@@ -288,11 +340,12 @@ def searchCmd (r : Repl) (ts : Array String) : IO Unit := do
   let (init, sep, pat, cs) ← parsePair f (types.map SearchType.str) ts
   let ty := (types.find? fun t => t.str == sep).get!
   let (vs, pat, frags, src) := pattern f.sig pat cs
+  let shown := f.sig.tidy init
   let init := f.sig.normalize (fun _ => 0) init
   let e ← r.engFor m f
   let p ← r.printer f
   let c := if src.isEmpty then "" else " such that " ++ p.cond src
-  r.echo s!"search {limitStr lim}in {m} : {p.str init} {sep} {p.str pat}{c} ."
+  r.echo s!"search {limitStr lim}in {m} : {p.str shown} {sep} {p.str pat}{c} ."
   if (← r.flags).clearRules then e.resetRules
   r.runSearch { f, e, init, ty, depth := lim.2, pat := f.sig.compilePat {} false pat, vs, frags } 0 lim.1
 
@@ -311,8 +364,8 @@ partial def runMatch (r : Repl) (x : Bool) (j : SearchJob) (skip : Nat) (lim : O
   -- extension only makes sense for operators that have it
   let hasExt := x && match j.init.head? with | some o => (g.op o).assoc || (g.op o).iter | none => false
   if stopAt != some 0 then
-    let _ ← e.matchTop hasExt j.pat j.init (Array.replicate j.vs.size unbound) fun σ ext =>
-      e.solve j.frags 0 σ fun σ => do
+    let _ ← e.matchTop hasExt j.pat j.init (Array.replicate j.vs.size unbound) fun σ ext => do
+      e.solve (← IO.mkRef {}) j.frags 0 σ fun σ => do
         let k ← found.get
         found.set (k + 1)
         if k + 1 ≤ skip then return none
@@ -342,17 +395,18 @@ def matchCmd (r : Repl) (x : Bool) (ts : Array String) : IO Unit := do
   let f ← flatten m
   let (pat, _, sub, cs) ← parsePair f ["<=?"] ts
   let (vs, pat, frags, src) := pattern f.sig pat cs
+  let shown := f.sig.tidy sub
   let init := f.sig.normalize (fun _ => 0) sub
   let e ← r.engFor m f
   let p ← r.printer f
   let c := if src.isEmpty then "" else " such that " ++ p.cond src
-  r.echo s!"{if x then "x" else ""}match {limitStr lim}in {m} : {p.str pat} <=? {p.str init}{c} ."
+  r.echo s!"{if x then "x" else ""}match {limitStr lim}in {m} : {p.str pat} <=? {p.str shown}{c} ."
   r.runMatch x { f, e, init, ty := .one, depth := none, pat := f.sig.compilePat {} false pat, vs, frags } 0 lim.1
 
 def parseCmd (r : Repl) (ts : Array String) : IO Unit := do
   let (m, ts) ← inModule ts
   let f ← flatten m
-  let t := f.sig.normalize (fun _ => 0) (← parseIn f ts)
+  let t := f.sig.tidy (← parseIn f ts)
   let p ← r.printer f
   say s!"{f.sig.sortName t.sort}: {p.str t}\n"
 
@@ -371,7 +425,7 @@ def pathTo (g : Graph) (n : Nat) : List Nat := Id.run do
     r := n :: r
   return r
 
-def showPath (r : Repl) (labels : Bool) (n : Nat) : IO Unit := do
+def showPath (r : Repl) (labels rules : Bool) (n : Nat) : IO Unit := do
   let some (f, _, g) := (← r.w.get).graph | fail "no state graph."
   if n ≥ g.size then fail "bad state number."
   let p ← r.printer f
@@ -385,7 +439,8 @@ def showPath (r : Repl) (labels : Bool) (n : Nat) : IO Unit := do
     for i in steps do
       let nd := g[i]!
       if i != 0 then
-        if let some q := nd.rule then say s!"===[ {p.stmt q} ]===>\n"
+        if let some q := nd.rule then
+          say (if rules then s!"===[ {p.stmt q} ]===>\n" else if q.label == "" then "------>\n" else s!"--- {q.label} --->\n")
       say s!"state {i}, {f.sig.sortName nd.t.sort}: {p.str nd.t}\n"
 
 def showGraph (r : Repl) : IO Unit := do
@@ -508,8 +563,19 @@ def setCmd (r : Repl) (ts : Array String) : IO Unit := do
   | ["show", "command", _] => fl ({ · with command := on })
   | ["show", "breakdown", _] => fl ({ · with breakdown := on })
   | ["trace", _] => fl ({ · with trace := on })
+  | ["trace", "rewrite", _] => fl ({ · with traceRewrite := on })
+  | ["trace", "body", _] => fl ({ · with traceBody := on })
+  | ["trace", "substitution", _] => fl ({ · with traceSubst := on })
+  | ["trace", "eq", _] | ["trace", "eqs", _] => fl ({ · with traceEq := on })
+  | ["trace", "rl", _] | ["trace", "rls", _] => fl ({ · with traceRl := on })
+  | ["trace", "mb", _] | ["trace", "mbs", _] => fl ({ · with traceMb := on })
+  | ["trace", "builtin", _] => fl ({ · with traceBuiltin := on })
+  | ["trace", "select", _] => fl ({ · with traceSelect := on })
   | ["clear", "rules", _] => fl ({ · with clearRules := on })
   | "print" :: rest => match rest with
+    | ["attribute", _] | ["attr", _] => fl ({ · with attr := on })
+    | ["attribute", "newline", _] | ["attr", "newline", _] => fl ({ · with attrNewline := on })
+    | ["attribute", "select", _] | ["attr", "select", _] => fl ({ · with attrSelect := on })
     | ["mixfix", _] => pr ({ · with mixfix := on })
     | ["with", "parentheses", _] | ["with", "parens", _] => pr ({ · with parens := on })
     | ["flat", _] => pr ({ · with flat := on })
@@ -536,13 +602,10 @@ def showCmd (r : Repl) (ts : Array String) : IO Unit := do
     let (e, _) ← parseModExpr #[] rest.toArray 0
     evalMod (← resolveExpr e)
   match ts.toList with
-  | "path" :: "labels" :: n :: _ => r.showPath true (n.toNat?.getD 0)
-  | "path" :: "states" :: n :: _ => do
-    let some (f, _, g) := (← r.w.get).graph | fail "no state graph."
-    let p ← r.printer f
-    let steps := pathTo g (n.toNat?.getD 0)
-    for i in steps do say s!"{if i == steps.head! then "" else "------>\n"}{p.str g[i]!.t}\n"
-  | "path" :: n :: _ => r.showPath false (n.toNat?.getD 0)
+  | "path" :: "labels" :: n :: _ => r.showPath true true (n.toNat?.getD 0)
+  | "path" :: "label" :: n :: _ => r.showPath true true (n.toNat?.getD 0)
+  | "path" :: "states" :: n :: _ | "path" :: "state" :: n :: _ => r.showPath false false (n.toNat?.getD 0)
+  | "path" :: n :: _ => r.showPath false true (n.toNat?.getD 0)
   | "search" :: "graph" :: _ => r.showGraph
   | "modules" :: _ => for n in (← db.get).order do say s!"{((← db.get).mods.get? n).map (·.key) |>.getD "fmod"} {n}\n"
   | "views" :: _ => for (n, _) in (← db.get).views do say s!"view {n}\n"
@@ -572,7 +635,13 @@ def command (r : Repl) (key : String) (ts : Array String) : IO Unit := do
     db.modify fun d => { d with current := n }
   | "set" => r.setCmd ts
   | "show" => r.showCmd ts
-  | "do" | "trace" | "break" | "print" | "debug" | "resume" | "abort" | "step" | "where" => pure ()
+  | "print" | "trace" =>
+    let upd (ids : List String) : List String := match ts.toList.filter (fun t => t != "attribute" && t != "attr") with
+      | "select" :: ns => ids ++ ns
+      | "deselect" :: ns => ids.filter fun i => !ns.contains i
+      | _ => ids
+    r.w.modify fun w => if key == "print" then { w with attrIds := upd w.attrIds } else { w with traceIds := upd w.traceIds }
+  | "do" | "break" | "debug" | "resume" | "abort" | "step" | "where" => pure ()
   | k =>
     if unsupported.contains k then fail s!"command {k} is not part of this version"
     else fail s!"unknown command {k}"

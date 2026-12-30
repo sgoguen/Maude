@@ -29,11 +29,10 @@ def mkEng (f : Flat) : IO Eng := do
   for (o, s) in late do eqs := eqs.modify o (·.push s)
   -- smaller sorts first
   mbs := mbs.map fun ms => (ms.toList.mergeSort fun a b => g.sorts[a.sort]!.pos ≥ g.sorts[b.sort]!.pos).toArray
-  let p : Printer := { g }
   return { g, eqs, rls, mbs
            cnt := { eq := ← IO.mkRef 0, rl := ← IO.mkRef 0, mb := ← IO.mkRef 0 }
            memo := ← IO.mkRef {}, nextRule := ← IO.mkRef (Array.replicate n 0), counter := ← IO.mkRef 0
-           unrew := ← IO.mkRef {}, show_ := p.str }
+           unrew := ← IO.mkRef {} }
 
 namespace Eng
 
@@ -74,7 +73,7 @@ partial def search (e : Eng) (init : Term) (ty : SearchType) (depth : Option Nat
   let maxDepth := if ty == .one then some 1 else depth
   let test (n : Nat) : IO (Option Unit) := do
     let t := (← graph.get)[n]!.t
-    e.matchP pat t (Array.replicate nVars unbound) fun σ => e.solve conds 0 σ fun σ => do
+    e.matchP pat t (Array.replicate nVars unbound) fun σ => do e.solve (← IO.mkRef {}) conds 0 σ fun σ => do
       if ← k n σ then return some () else return none
   if ty == .star then
     if (← test 0).isSome then return

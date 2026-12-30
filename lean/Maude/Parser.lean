@@ -30,6 +30,9 @@ structure Grammar where
   bySecond : Std.HashMap String (Array OpId) := {}
   /-- mixfix operators that start with two arguments, by kind -/
   juxt : Array OpId := #[]
+  /-- variables declared on the fly, with the position of the declaration:
+      their names can be used alone afterwards -/
+  otf : Array (String × SortId × Nat) := #[]
   deriving Inhabited
 
 abbrev Table := Array (Array Item)
@@ -91,6 +94,22 @@ def splitVar? (t : String) : Option (String × String) :=
     let n := ":".intercalate rest.reverse
     if n == "" then none else some (n, s)
   | _ => none
+
+/-- Sorts of an on-the-fly variable at `pos`, with the ends. -/
+def Grammar.otfAt (gr : Grammar) (ts : Array String) (pos : Nat) : Option (String × List (SortId × Nat)) := do
+  let t ← ts[pos]?
+  if t.startsWith "'" then none
+  let (n, s) ← splitVar? t
+  return (n, if s == "" then
+      if ts[pos+1]? == some "[" then gr.sortsAt ts (pos+1) else []
+    else (sortsFrom ts s (pos+1)).filterMap fun (n, e) => (gr.g.sortIds.get? n).map (·, e))
+
+/-- Allow bare names for the variables declared on the fly in `ts`. -/
+def Grammar.withOtf (gr : Grammar) (ts : Array String) : Grammar :=
+  { gr with otf := (List.range ts.size).foldl (init := #[]) fun a pos =>
+      match gr.otfAt ts pos with
+      | some (n, ss) => ss.foldl (fun a (s, _) => a.push (n, s, pos)) a
+      | none => a }
 
 def unescape (s : String) : String := .mk (go s.toList)
 where
@@ -198,10 +217,10 @@ partial def itemsAt (gr : Grammar) (codes : Std.HashMap String Nat) (ts : Array 
   -- variables
   if let some s := gr.vars.get? t then
     new := new.push { kind := g.kindOf s, prec := 0, stop := pos+1, t := .var (codes.getD t 0) t s 0 }
-  if let some (n, s) := (if t.startsWith "'" then none else splitVar? t) then
-    let ss := if s == "" then
-        if ts[pos+1]? == some "[" then gr.sortsAt ts (pos+1) else []
-      else (sortsFrom ts s (pos+1)).filterMap fun (n, e) => (g.sortIds.get? n).map (·, e)
+  for (n, s, p) in gr.otf do
+    if n == t && p < pos then
+      new := new.push { kind := g.kindOf s, prec := 0, stop := pos+1, t := .var (codes.getD t 0) t s 0 }
+  if let some (n, ss) := gr.otfAt ts pos then
     for (s, e) in ss do
       new := new.push { kind := g.kindOf s, prec := 0, stop := e, t := .var (codes.getD n 0) n s 0 }
   -- constants and prefix forms
@@ -292,6 +311,24 @@ partial def Sig.normalize (g : Sig) (slots : Term → Nat) (t : Term) : Term :=
   | .var c n s _ => .var c n s (slots t)
   | .app o as _ _ _ => g.mkApp o (as.map (g.normalize slots))
   | .iter o n a _ _ _ => g.mkIter o n (g.normalize slots a)
+  | t => t
+
+/-- A term as the user wrote it, for printing: arguments of commutative
+    operators are sorted and identities removed, but nested applications of
+    associative operators are kept. -/
+partial def Sig.tidy (g : Sig) (t : Term) : Term :=
+  match t with
+  | .app o as _ _ _ =>
+    let info := g.op o
+    let as := as.map g.tidy
+    if info.assoc then
+      let as := if info.comm then (as.toList.mergeSort fun a b => g.cmp a b != .gt).toArray else as
+      let n := as.size
+      let as' := if info.idTerm.isNone then as else (as.zipIdx.filter fun (a, i) =>
+        !(isId info a && (info.comm || (info.leftId && info.rightId) || (info.leftId && i + 1 < n) || (info.rightId && i > 0)))).map (·.1)
+      g.mkFlat o as'
+    else g.mkApp o as
+  | .iter o n a _ _ _ => g.mkIter o n (g.tidy a)
   | t => t
 
 /-- Slot of a variable in a list. -/

@@ -224,6 +224,9 @@ def parseStmt (gr : Grammar) (key : String) (toks : Array String) : IO PStmt := 
   let mut label := ""
   let mut owise := false
   let mut nonexec := false
+  let mut metadata := ""
+  let mut marks : List String := []
+  let mut print : Option (Array (String ⊕ PTerm)) := none
   if ts[0]? == some "[" && ts[2]? == some "]" && ts[3]? == some ":" then
     label := ts[1]!
     ts := ts.extract 4 ts.size
@@ -236,15 +239,37 @@ def parseStmt (gr : Grammar) (key : String) (toks : Array String) : IO PStmt := 
         if as.contains "owise" || as.contains "otherwise" then owise := true
         if as.contains "nonexec" then nonexec := true
         if let some j := as.findIdx? (· == "label") then label := as.getD (j+1) ""
+        if as.contains "variant" then marks := marks ++ ["variant"]
+        if as.contains "narrowing" then marks := marks ++ ["narrowing"]
+        if let some j := as.findIdx? (· == "metadata") then metadata := as.getD (j+1) ""
+        if let some j := as.findIdx? (· == "print") then
+          -- the items: strings and variables
+          let old : Array (String × SortId × Nat) := (gr.withOtf ts).otf.map (fun (n, s, _) => (n, s, 0))
+          let grA := { gr.withOtf as with otf := old ++ (gr.withOtf as).otf }
+          let tab : Table := grA.table (← codesNow) as
+          let mut items := #[]
+          let mut n := j + 1
+          repeat
+            let some t := as[n]? | break
+            if let some s := stringLit? t then
+              items := items.push (.inl s)
+              n := n + 1
+            else
+              let vs := (tab.getD n #[]).filter fun it => it.t matches .var ..
+              match vs.foldl (fun (b : Option Item) it => match b with | some x => if it.stop > x.stop then some it else b | none => some it) none with
+              | some it =>
+                items := items.push (.inr (gr.g.toP it.t))
+                n := it.stop
+              | none => break
+          print := some items
         ts := ts.extract 0 i
   let kind : StmtKind := if key.endsWith "mb" then .mb else if key.endsWith "rl" then .rl else .eq
   let cond := key == "ceq" || key == "cq" || key == "cmb" || key == "crl"
   let codes ← codesNow
-  let tab := gr.table codes ts
   let g := gr.g
   let sep := match kind with | .eq => "=" | .rl => "=>" | .mb => ":"
   let finish (l : Term) (r : Term) (s : SortId) (cs : Array SrcFrag) : PStmt :=
-    { kind, label, owise, nonexec
+    { kind, label, owise, nonexec, metadata, marks, print
       lhs := g.toP l, rhs := if kind == .mb then default else g.toP r
       sort := if kind == .mb then g.sorts[s]!.name else ""
       conds := cs.map fun c => match c with
@@ -252,17 +277,20 @@ def parseStmt (gr : Grammar) (key : String) (toks : Array String) : IO PStmt := 
         | .assign a b => .assign (g.toP a) (g.toP b)
         | .rew a b => .rew (g.toP a) (g.toP b)
         | .sort t s => .sort (g.toP t) g.sorts[s]!.name }
-  let rest (e : Nat) : Option (Array SrcFrag) :=
+  let rest (gr : Grammar) (tab : Table) (e : Nat) : Option (Array SrcFrag) :=
     if e == ts.size then (if cond then none else some #[])
     else if cond && ts[e]? == some "if" then parseConds gr ts tab (e+1) ts.size else none
-  let r := (tab.getD 0 #[]).findSome? fun it =>
+  let read (gr : Grammar) (tab : Table) := (tab.getD 0 #[]).findSome? fun it =>
     if ts[it.stop]? != some sep then none
     else if kind == .mb then
       (gr.sortsAt ts (it.stop+1)).findSome? fun (s, e) =>
-        if g.kindOf s == it.kind then (rest e).map (finish it.t default s ·) else none
+        if g.kindOf s == it.kind then (rest gr tab e).map (finish it.t default s ·) else none
     else (tab.getD (it.stop+1) #[]).findSome? fun jt =>
-      if jt.kind == it.kind then (rest jt.stop).map (finish it.t jt.t 0 ·) else none
-  match r with
+      if jt.kind == it.kind then (rest gr tab jt.stop).map (finish it.t jt.t 0 ·) else none
+  let tab := gr.table codes ts
+  if let some s := read gr tab then return s
+  let gr' := gr.withOtf ts
+  match (if gr'.otf.isEmpty then none else read gr' (gr'.table codes ts)) with
   | some s => return s
   | none =>
     -- the furthest token that some reading reaches

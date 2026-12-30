@@ -21,6 +21,10 @@ structure Counters where
   rl : IO.Ref Nat
   mb : IO.Ref Nat
 
+/-- What kind of rewrite happened. -/
+inductive Event where
+  | eq (q : Stmt) | rl (q : Stmt) | mb (q : Stmt) | builtinEq | builtinRl
+
 /-- Everything the engine needs for one module. -/
 structure Eng where
   g : Sig
@@ -35,9 +39,9 @@ structure Eng where
   counter : IO.Ref Nat
   /-- terms known to have no rewrite by a rule at the top -/
   unrew : IO.Ref (Std.HashSet Term)
-  trace : Bool := false
-  /-- printing, for tracing -/
-  show_ : Term → String := fun _ => ""
+  /-- called at every rewrite, with the term, the substitution and the
+      result: used for tracing and `print` attributes -/
+  hook : Option (Event → Term → Subst → Term → IO Unit) := none
 
 /-- Set by `Maude/ModelCheck.lean`. -/
 initialize modelCheckHook : IO.Ref (Eng → Term → IO (Option Term)) ←
@@ -127,10 +131,18 @@ def randomAt (n : Nat) : BaseIO Nat := do
   randomState.set s
   return s.val.toNat
 
+/-- Values of what is shared while a statement is applied: repeated subterms
+    of the right side, and variables bound to terms not yet reduced. -/
+structure Shared where
+  parts : IO.Ref (Std.HashMap Nat Term)
+  vars : IO.Ref (Std.HashMap Nat Term)
+
+abbrev VarVals := IO.Ref (Std.HashMap Nat Term)
+
 /-- States of the reduction loop. -/
 inductive State where
   /-- instantiate and reduce a right side -/
-  | ev (r : Rhs) (σ : Subst) (m : IO.Ref (Std.HashMap Nat Term))
+  | ev (r : Rhs) (σ : Subst) (m : Shared)
   /-- reduce a term -/
   | red (t : Term)
   /-- reduce a term whose arguments are reduced -/
@@ -184,7 +196,7 @@ partial def fast (g : Sig) (p : Pat) (s : Term) (σ : Subst) : Fast :=
       if o' != o || m < n then .fail
       else if m == n then fast g q a σ
       else match q with
-        | .var .. => fast g q (g.mkIter o (m - n) a true) σ
+        | .var .. => fast g q (g.mkIter o (m - n) a s.isNF) σ
         | .ground _ | .free .. => .fail
         | _ => .unk
     | _ => .fail
@@ -192,7 +204,7 @@ partial def fast (g : Sig) (p : Pat) (s : Term) (σ : Subst) : Fast :=
     let info := g.op o
     match assocSubject? info o s with
     | none => .fail
-    | some ss => fastAu g o info es ss 0 es.size 0 ss.size σ
+    | some ss => fastAu g o info s.isNF es ss 0 es.size 0 ss.size σ
   | .acu o gs al vs _ =>
     if !al.isEmpty then .unk else
     let info := g.op o
@@ -201,7 +213,7 @@ partial def fast (g : Sig) (p : Pat) (s : Term) (σ : Subst) : Fast :=
     | some ss =>
       match removeAll ss gs with
       | none => .fail
-      | some ss => fastAcu g o info vs 0 none ss σ
+      | some ss => fastAcu g o info s.isNF vs 0 none ss σ
   | .cui .. => .unk
 
 partial def fastArgs (g : Sig) (ps : Array Pat) (as : Array Term) (i : Nat) (σ : Subst) : Fast :=
@@ -213,7 +225,7 @@ partial def fastArgs (g : Sig) (ps : Array Pat) (as : Array Term) (i : Nat) (σ 
 
 /-- Match from both ends; succeeds without search if at most one variable
     of open length remains. -/
-partial def fastAu (g : Sig) (o : OpId) (info : OpInfo) (es : Array Elem) (ss : Array Term)
+partial def fastAu (g : Sig) (o : OpId) (info : OpInfo) (nf : Bool) (es : Array Elem) (ss : Array Term)
     (l r lo hi : Nat) (σ : Subst) : Fast :=
   if l == r then if lo == hi then .ok σ else .fail else
   -- left end
@@ -231,13 +243,13 @@ partial def fastAu (g : Sig) (o : OpId) (info : OpInfo) (es : Array Elem) (ss : 
       else none
     | .ext => some (.unk, 0)
   match left with
-  | some (.ok σ, n) => fastAu g o info es ss (l+1) r (lo+n) hi σ
+  | some (.ok σ, n) => fastAu g o info nf es ss (l+1) r (lo+n) hi σ
   | some (x, _) => x
   | none =>
   if l + 1 == r then
     match es[l]! with
     | .v x =>
-      let t := g.mkFlat o (ss.extract lo hi) true
+      let t := g.mkFlat o (ss.extract lo hi) nf
       if lo == hi && !x.takeId then .fail
       else if g.leq t.sort x.sort then .ok (σ.set! x.idx t) else .fail
     | _ => .fail
@@ -256,27 +268,27 @@ partial def fastAu (g : Sig) (o : OpId) (info : OpInfo) (es : Array Elem) (ss : 
       else none
     | .ext => some (.unk, 0)
   match right with
-  | some (.ok σ, n) => fastAu g o info es ss l (r-1) lo (hi-n) σ
+  | some (.ok σ, n) => fastAu g o info nf es ss l (r-1) lo (hi-n) σ
   | some (x, _) => x
   | none => .unk
 
-partial def fastAcu (g : Sig) (o : OpId) (info : OpInfo) (vs : Array VarE) (i : Nat)
+partial def fastAcu (g : Sig) (o : OpId) (info : OpInfo) (nf : Bool) (vs : Array VarE) (i : Nat)
     (free : Option VarE) (ss : Array Term) (σ : Subst) : Fast :=
   if i < vs.size then
     let x := vs[i]!
     let b := σ[x.idx]!
     if isUnbound b then
-      if free.isSome || x.mult != 1 then .unk else fastAcu g o info vs (i+1) (some x) ss σ
+      if free.isSome || x.mult != 1 then .unk else fastAcu g o info nf vs (i+1) (some x) ss σ
     else
       let bs := elemsOf info o b
       match (List.range x.mult).foldlM (fun ss _ => removeAll ss bs) ss with
-      | some ss => fastAcu g o info vs (i+1) free ss σ
+      | some ss => fastAcu g o info nf vs (i+1) free ss σ
       | none => .fail
   else match free with
     | none => if ss.isEmpty then .ok σ else .fail
     | some x =>
       if ss.isEmpty && !x.takeId then .fail else
-      let t := g.mkFlat o ss true
+      let t := g.mkFlat o ss nf
       if g.leq t.sort x.sort then .ok (σ.set! x.idx t) else .fail
 end
 
@@ -339,7 +351,7 @@ partial def matchP {α : Type} (e : Eng) (p : Pat) (s : Term) (σ : Subst)
     | .iter o' m a _ _ _ =>
       if o' != o || m < n then return none
       else if m == n then e.matchP q a σ k
-      else e.matchP q (← e.trueSort (e.g.mkIter o (m - n) a true)) σ k
+      else e.matchP q (← e.trueSort (e.g.mkIter o (m - n) a s.isNF)) σ k
     | _ => return none
   | .cui o a b =>
     let info := e.g.op o
@@ -368,12 +380,12 @@ partial def matchP {α : Type} (e : Eng) (p : Pat) (s : Term) (σ : Subst)
     let info := e.g.op o
     match assocSubject? info o s with
     | none => return none
-    | some ss => e.matchAu o info es ss 0 0 0 0 σ (fun σ _ _ => k σ)
+    | some ss => e.matchAu o info s.isNF es ss 0 0 0 0 σ (fun σ _ _ => k σ)
   | .acu o gs al vs greedy =>
     let info := e.g.op o
     match assocSubject? info o s with
     | none => return none
-    | some ss => e.matchAcu o info gs al vs greedy ss none σ (fun σ _ => k σ)
+    | some ss => e.matchAcu o info s.isNF gs al vs greedy ss none σ (fun σ _ => k σ)
 
 partial def matchArgs {α : Type} (e : Eng) (ps : Array Pat) (as : Array Term) (i : Nat)
     (σ : Subst) (k : Subst → IO (Option α)) : IO (Option α) :=
@@ -382,7 +394,7 @@ partial def matchArgs {α : Type} (e : Eng) (ps : Array Pat) (as : Array Term) (
 
 /-- Associative matching.  `lo` and `hi` are the bounds of the matched part;
     they differ from `0` and `ss.size` only if `es` has `ext` ends. -/
-partial def matchAu {α : Type} (e : Eng) (o : OpId) (info : OpInfo) (es : Array Elem)
+partial def matchAu {α : Type} (e : Eng) (o : OpId) (info : OpInfo) (nf : Bool) (es : Array Elem)
     (ss : Array Term) (i pos lo hi : Nat) (σ : Subst)
     (k : Subst → Nat → Nat → IO (Option α)) : IO (Option α) := do
   if i ≥ es.size then
@@ -390,18 +402,18 @@ partial def matchAu {α : Type} (e : Eng) (o : OpId) (info : OpInfo) (es : Array
   else
   match es[i]! with
   | .p q =>
-    if pos < ss.size then e.matchP q ss[pos]! σ (fun σ => e.matchAu o info es ss (i+1) (pos+1) lo hi σ k)
+    if pos < ss.size then e.matchP q ss[pos]! σ (fun σ => e.matchAu o info nf es ss (i+1) (pos+1) lo hi σ k)
     else return none
   | .v x =>
     let b := σ[x.idx]!
     if !isUnbound b then
       let bs := elemsOf info o b
       if bs.size ≤ ss.size - pos && (List.range bs.size).all (fun j => bs[j]! == ss[pos+j]!) then
-        e.matchAu o info es ss (i+1) (pos + bs.size) lo hi σ k
+        e.matchAu o info nf es ss (i+1) (pos + bs.size) lo hi σ k
       else return none
     else if x.unit && !x.takeId then
       if pos < ss.size && e.g.leq ss[pos]!.sort x.sort then
-        e.matchAu o info es ss (i+1) (pos+1) lo hi (σ.set! x.idx ss[pos]!) k
+        e.matchAu o info nf es ss (i+1) (pos+1) lo hi (σ.set! x.idx ss[pos]!) k
       else return none
     else block
   | .ext => block
@@ -448,7 +460,7 @@ where
       the leftmost part varies fastest. -/
   divide (parts : Array (Option VarE × Nat × Nat)) (j stop m finish lo hi : Nat) (σ : Subst) : IO (Option α) := do
     if m == 0 then
-      if finish == pos then e.matchAu o info es ss j stop lo hi σ k else return none
+      if finish == pos then e.matchAu o info nf es ss j stop lo hi σ k else return none
     else
       let (x, mn, mx) := parts[m-1]!
       let mut before := 0
@@ -467,7 +479,7 @@ where
             else divide parts j stop (m-1) start lo start σ
           | some x =>
             let t ← if start == finish then pure (e.g.mkFlat o #[]) else
-              e.trueSort (e.g.mkFlat o (ss.extract start finish) true)
+              e.trueSort (e.g.mkFlat o (ss.extract start finish) nf)
             if e.g.leq t.sort x.sort then divide parts j stop (m-1) start lo hi (σ.set! x.idx t)
             else pure none
         if r.isSome then return r
@@ -475,7 +487,7 @@ where
 
 /-- AC matching.  With `ext = some n`, up to `n` arguments may stay
     unmatched; they are passed to the continuation. -/
-partial def matchAcu {α : Type} (e : Eng) (o : OpId) (info : OpInfo) (gs : Array Term)
+partial def matchAcu {α : Type} (e : Eng) (o : OpId) (info : OpInfo) (nf : Bool) (gs : Array Term)
     (al : Array (Pat × Nat)) (vs : Array VarE) (greedy : Bool) (ss : Array Term)
     (ext : Option Nat) (σ : Subst)
     (k : Subst → Array Term → IO (Option α)) : IO (Option α) := do
@@ -577,7 +589,7 @@ where
     match r.x with
     | none => k' σ as
     | some x =>
-      let t ← if as.isEmpty then pure (e.g.mkFlat o as) else e.trueSort (e.g.mkFlat o as true)
+      let t ← if as.isEmpty then pure (e.g.mkFlat o as) else e.trueSort (e.g.mkFlat o as nf)
       if e.g.leq t.sort x.sort then k' (σ.set! x.idx t) rest else return none
   /-- First give every variable one argument, then hand out the others,
       starting from the last variable. -/
@@ -607,7 +619,7 @@ where
     let mut σ := σ
     for i in [0:vs.size] do
       let as := expand ts got[i]!
-      let t ← if as.isEmpty then pure (e.g.mkFlat o as) else e.trueSort (e.g.mkFlat o as true)
+      let t ← if as.isEmpty then pure (e.g.mkFlat o as) else e.trueSort (e.g.mkFlat o as nf)
       if !e.g.leq t.sort vs[i]!.sort then return none
       σ := σ.set! vs[i]!.idx t
     return some (σ, expand ts rest)
@@ -620,13 +632,13 @@ partial def matchTop {α : Type} (e : Eng) (withExt : Bool) (p : Pat) (s : Term)
   match p, s with
   | .au o es, .app o' ss _ _ _ =>
     if o == o' then
-      e.matchAu o (e.g.op o) ((#[Elem.ext] ++ es).push Elem.ext) ss 0 0 0 0 σ fun σ lo hi =>
+      e.matchAu o (e.g.op o) s.isNF ((#[Elem.ext] ++ es).push Elem.ext) ss 0 0 0 0 σ fun σ lo hi =>
         if lo == 0 && hi == ss.size then k σ .whole
         else if hi < lo + 2 then return none else k σ (.au lo hi)
     else e.matchP p s σ (k · .whole)
   | .acu o gs al vs gr, .app o' ss _ _ _ =>
     if o == o' then
-      e.matchAcu o (e.g.op o) gs al vs gr ss (some (ss.size - 2)) σ fun σ rest =>
+      e.matchAcu o (e.g.op o) s.isNF gs al vs gr ss (some (ss.size - 2)) σ fun σ rest =>
         k σ (if rest.isEmpty then .whole else .acu rest)
     else e.matchP p s σ (k · .whole)
   | .ground (.app o as _ _ _), .app o' ss _ _ _ =>
@@ -665,62 +677,73 @@ partial def plug (e : Eng) (s : Term) (x : Ext) (v : Term) : Term :=
 partial def constrain (e : Eng) (o : OpId) (t : Term) : IO Term := do
   for m in e.mbs[o]! do
     if m.sort != t.sort && e.g.leq m.sort t.sort then
-      let r ← e.matchP m.lhs t (Array.replicate m.vars.size unbound) fun σ =>
-        e.solve m.conds 0 σ fun _ => return some ()
-      if r.isSome then
+      let r ← e.matchP m.lhs t (Array.replicate m.vars.size unbound) fun σ => do
+        e.solve (← IO.mkRef {}) m.conds 0 σ fun σ => return some σ
+      if let some σ := r then
+        if let some h := e.hook then h (.mb m) t σ (t.withSort m.sort)
         count e.cnt.mb
         return ← e.constrain o (t.withSort m.sort)
   return t
 
 /-- Solve condition fragments from left to right. -/
-partial def solve {α : Type} (e : Eng) (cs : Array Frag) (i : Nat) (σ : Subst)
+partial def solve {α : Type} (e : Eng) (vars : VarVals) (cs : Array Frag) (i : Nat) (σ : Subst)
     (k : Subst → IO (Option α)) : IO (Option α) := do
   if i ≥ cs.size then return ← k σ
   match cs[i]! with
   | .eq l r =>
-    let a ← e.evalNew l σ
-    let b ← e.evalNew r σ
-    if a == b then e.solve cs (i+1) σ k else return none
+    let a ← e.evalNew l σ vars
+    let b ← e.evalNew r σ vars
+    if a == b then e.solve vars cs (i+1) σ k else return none
   | .assign p r =>
-    let v ← e.evalNew r σ
-    e.matchP p v σ fun σ => e.solve cs (i+1) σ k
+    let v ← e.evalNew r σ vars
+    e.matchP p v σ fun σ => e.solve vars cs (i+1) σ k
   | .sort t s =>
-    let v ← e.evalNew t σ
-    if e.g.leq v.sort s then e.solve cs (i+1) σ k else return none
+    let v ← e.evalNew t σ vars
+    if e.g.leq v.sort s then e.solve vars cs (i+1) σ k else return none
   | .rew t p =>
-    let v ← e.evalNew t σ
+    let v ← e.evalNew t σ vars
     -- breadth-first over the states reachable from `v`
     let mut seen : Std.HashSet Term := ({} : Std.HashSet Term).insert v
     let mut queue := #[v]
     let mut n := 0
-    if let some r ← e.matchP p v σ fun σ => e.solve cs (i+1) σ k then return some r
+    if let some r ← e.matchP p v σ fun σ => e.solve vars cs (i+1) σ k then return some r
     while n < queue.size do
       let st ← IO.mkRef (seen, queue)
       let r ← e.successors queue[n]! fun _ u => do
         let (sn, q) ← st.get
         if sn.contains u then return none
         st.set (sn.insert u, q.push u)
-        e.matchP p u σ fun σ => e.solve cs (i+1) σ k
+        e.matchP p u σ fun σ => e.solve vars cs (i+1) σ k
       if r.isSome then return r
       (seen, queue) ← st.get
       n := n + 1
     return none
 
+/-- Reduced value of a variable. -/
+partial def varVal (e : Eng) (σ : Subst) (vars : VarVals) (i : Nat) : IO Term := do
+  let t := σ[i]!
+  if t.isNF then return t
+  match (← vars.get).get? i with
+  | some v => return v
+  | none =>
+    let v ← e.go (.red t)
+    vars.modify (·.insert i v)
+    return v
+
 /-- Evaluate a right side with a fresh table for its shared parts. -/
-partial def evalNew (e : Eng) (r : Rhs) (σ : Subst) : IO Term := do
+partial def evalNew (e : Eng) (r : Rhs) (σ : Subst) (vars : VarVals) : IO Term := do
   match r with
-  | .var i => e.reduce σ[i]!
+  | .var i => e.varVal σ vars i
   | .const t => return t
-  | _ => e.go (.ev r σ (← IO.mkRef {}))
+  | _ => e.go (.ev r σ { parts := ← IO.mkRef {}, vars })
 
 partial def reduce (e : Eng) (t : Term) : IO Term := do
   if t.isNF then return t else e.go (.red t)
 
-partial def eval (e : Eng) (σ : Subst) (m : IO.Ref (Std.HashMap Nat Term)) (r : Rhs) : IO Term := do
+partial def eval (e : Eng) (σ : Subst) (m : Shared) (r : Rhs) : IO Term := do
   match r with
   | .var i =>
-    let t := σ[i]!
-    if t.isNF then return t else e.go (.red t)
+    e.varVal σ m.vars i
   | .const t => return t
   | r => e.go (.ev r σ m)
 
@@ -737,14 +760,14 @@ partial def inst (e : Eng) (σ : Subst) (r : Rhs) : Term :=
 partial def go (e : Eng) (st : State) : IO Term := do
   match st with
   | .ev r σ m => match r with
-    | .var i => let t := σ[i]!; if t.isNF then return t else e.go (.red t)
+    | .var i => e.varVal σ m.vars i
     | .const t => return t
     | .shared k r =>
-      match (← m.get).get? k with
+      match (← m.parts.get).get? k with
       | some t => return t
       | none =>
         let t ← e.go (.ev r σ m)
-        m.modify (·.insert k t)
+        m.parts.modify (·.insert k t)
         return t
     | .iter o n a =>
       let a ← e.eval σ m a
@@ -853,6 +876,7 @@ partial def step (e : Eng) (t : Term) : IO (Option State) := do
   let info := e.g.op o
   if info.special != .none then
     if let some r ← e.builtin o info t then
+      if let some h := e.hook then h .builtinEq t #[] r
       count e.cnt.eq
       return some (.red r)
   let ext := info.assoc || info.iter
@@ -862,29 +886,23 @@ partial def step (e : Eng) (t : Term) : IO (Option State) := do
       match fast e.g q.lhs t σ0 with
       | .fail => continue
       | .ok σ =>
+        if let some h := e.hook then h (.eq q) t σ (e.inst σ q.rhs)
         count e.cnt.eq
-        if e.trace then e.traceEq q t σ
-        return some (.ev q.rhs σ (← IO.mkRef {}))
+        return some (.ev q.rhs σ { parts := ← IO.mkRef {}, vars := ← IO.mkRef {} })
       | .unk => pure ()
-    let r ← e.matchTop ext q.lhs t σ0 fun σ x =>
-      e.solve q.conds 0 σ fun σ => return some (σ, x)
-    if let some (σ, x) := r then
+    let r ← e.matchTop ext q.lhs t σ0 fun σ x => do
+      let vars ← IO.mkRef {}
+      e.solve vars q.conds 0 σ fun σ => return some (σ, x, vars)
+    if let some (σ, x, vars) := r then
+      if let some h := e.hook then h (.eq q) t σ (e.plug t x (e.inst σ q.rhs))
       count e.cnt.eq
-      if e.trace then e.traceEq q t σ
       match x with
-      | .whole => return some (.ev q.rhs σ (← IO.mkRef {}))
+      | .whole => return some (.ev q.rhs σ { parts := ← IO.mkRef {}, vars })
       | x =>
-        let v ← e.evalNew q.rhs σ
+        let v ← e.evalNew q.rhs σ vars
         let t' := e.plug t x v
         return some (if t'.isNF then .red t' else .top t')
   return none
-
-partial def traceEq (e : Eng) (q : Stmt) (t : Term) (σ : Subst) : IO Unit := do
-  IO.println "*********** equation"
-  if q.label != "" then IO.println s!"[{q.label}]"
-  for i in [0:q.vars.size] do
-    IO.println s!"{e.show_ q.vars[i]!} --> {if isUnbound σ[i]! then "(unbound)" else e.show_ σ[i]!}"
-  IO.println s!"{e.show_ t}\n--->\n{e.show_ (e.inst σ q.rhs)}"
 
 /-- Built-in operators.  The result still has to be reduced. -/
 partial def builtin (e : Eng) (o : OpId) (info : OpInfo) (t : Term) : IO (Option Term) := do
@@ -935,7 +953,7 @@ partial def decompose (e : Eng) (l r : Term) : Option Term := do
     return g.mkApp o as
   let below (big small : Term) : Bool := match big with
     | .app _ as _ _ _ => as.contains small
-    | .iter o n a _ _ _ => (if n == 1 then a else g.mkIter o (n-1) a) == small
+    | .iter _ _ a _ _ _ => a == small
     | _ => false
   let ls := e.stable l
   let rs := e.stable r
@@ -1073,10 +1091,12 @@ partial def rulesAt {α : Type} (e : Eng) (s : Term) (k : Stmt → Term → IO (
 partial def applyRule {α : Type} (e : Eng) (q : Stmt) (s : Term) (k : Term → IO (Option α)) :
     IO (Option α) := do
   if q.nonexec then return none
-  e.matchTop true q.lhs s (Array.replicate q.vars.size unbound) fun σ x =>
-    e.solve q.conds 0 σ fun σ => do
+  e.matchTop true q.lhs s (Array.replicate q.vars.size unbound) fun σ x => do
+    let vars ← IO.mkRef {}
+    e.solve vars q.conds 0 σ fun σ => do
+      if let some h := e.hook then h (.rl q) s σ (e.plug s x (e.inst σ q.rhs))
       count e.cnt.rl
-      let v ← e.evalNew q.rhs σ
+      let v ← e.evalNew q.rhs σ vars
       k (match x with | .whole => v | x => e.plug s x v)
 
 end
@@ -1086,6 +1106,8 @@ def ruleTurn (e : Eng) (s : Term) : IO (Option Term) := do
   let some o := s.head? | return none
   if (e.g.op o).special == .counter then
     let n ← e.counter.modifyGet fun n => (n, n + 1)
+    if let some h := e.hook then
+      if let some r := e.g.natTerm n then h .builtinRl s #[] r
     count e.cnt.rl
     return e.g.natTerm n
   if o ≥ e.rls.size then return none

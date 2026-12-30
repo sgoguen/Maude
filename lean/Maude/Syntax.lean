@@ -36,6 +36,9 @@ structure PStmt where
   conds : Array PFrag := #[]
   owise : Bool := false
   nonexec : Bool := false
+  print : Option (Array (String ⊕ PTerm)) := none
+  metadata : String := ""
+  marks : List String := []
   deriving Inhabited
 
 /-- Attributes of an operator declaration, as written. -/

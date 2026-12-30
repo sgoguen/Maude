@@ -86,6 +86,12 @@ structure Stmt where
   srcL : Term := default
   srcR : Term := default
   srcC : Array SrcFrag := #[]
+  /-- items of the `print` attribute: texts and variables -/
+  print : Option (Array (String ⊕ Term)) := none
+  /-- as written, with quotes -/
+  metadata : String := ""
+  /-- attributes that only matter to parts that this version leaves out -/
+  marks : List String := []
   deriving Inhabited
 
 abbrev Subst := Array Term
