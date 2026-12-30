@@ -1,0 +1,48 @@
+***(
+  The wolf, the goat and the cabbage
+
+  A farmer has to bring a wolf, a goat and a cabbage across a river. The boat
+  holds the farmer and one other thing. Left alone, the wolf eats the
+  goat, and the goat eats the cabbage. The puzzle is over 1000 years old.
+
+  Notice what this program does NOT contain: any method for solving
+  the puzzle. It only says what the puzzle is.
+)
+
+mod RIVER is
+  sorts Thing Side World .
+  subsort Thing < Side .
+  ops farmer wolf goat cabbage : -> Thing [ctor] .
+  op nobody : -> Side [ctor] .
+  op __ : Side Side -> Side [ctor assoc comm id: nobody] .  *** a side is a bag
+  op _~~~_ : Side Side -> World [ctor] .                    *** the water between
+
+  var T : Thing .
+  vars L R : Side .
+
+  op safe : Side -> Bool .
+  eq safe(wolf goat L) = false .
+  eq safe(goat cabbage L) = false .
+  eq safe(L) = true [owise] .
+
+  *** The farmer goes over alone, or takes one thing T. What stays must be safe.
+  crl [go-alone]    : farmer L ~~~ R   => L ~~~ farmer R   if safe(L) .
+  crl [take]        : farmer T L ~~~ R => L ~~~ farmer T R if safe(L) .
+  crl [return]      : L ~~~ farmer R   => farmer L ~~~ R   if safe(R) .
+  crl [bring-back]  : L ~~~ farmer T R => farmer T L ~~~ R if safe(R) .
+endm
+
+*** Everybody is on the left. Can everybody get to the right?
+search [1] farmer wolf goat cabbage ~~~ nobody
+       =>* nobody ~~~ farmer wolf goat cabbage .
+
+***(
+  Put the cursor on the search. The panel shows a shortest solution, move by
+  move. The trick, which takes people a while to see, is to bring the goat back.
+)
+
+*** How many situations are there in the whole puzzle?
+search farmer wolf goat cabbage ~~~ nobody =>* L:Side ~~~ R:Side .
+
+*** What if nothing could ever be brought back? Put three stars in front of the
+*** rule "bring-back" and look at the first search again.

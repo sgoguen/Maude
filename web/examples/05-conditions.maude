@@ -1,0 +1,138 @@
+***(
+  Lesson 5. Conditions, otherwise, and order
+
+  Equations can have conditions, and conditions can do work of their own.
+)
+
+*** 1. If
+
+fmod NUMBERS is
+  protecting NAT .
+  op collatz : Nat -> Nat .
+  op hcf : Nat Nat -> Nat .
+  op prime : Nat -> Bool .
+  op noDivisor : Nat Nat -> Bool .
+  vars N M K : Nat .
+
+  *** "ceq" is an equation with a condition.
+  *** Euclid: the highest common factor of two numbers.
+  eq hcf(N, 0) = N .
+  ceq hcf(N, M) = hcf(M, N rem M) if M > 0 .
+
+  *** Several equations with conditions can be one if-then-else-fi.
+  *** How many steps does it take to get to 1?
+  eq collatz(1) = 0 .
+  eq collatz(N) =
+    1 + (if 2 divides N then collatz(N quo 2) else collatz(3 * N + 1) fi) [owise] .
+
+  ceq prime(N) = noDivisor(N, 2) if N > 1 .
+  eq prime(N) = false [owise] .
+  eq noDivisor(N, K) =
+    if K * K > N then true else
+      if K divides N then false else noDivisor(N, K + 1) fi
+    fi .
+endfm
+
+red hcf(1071, 462) .
+red collatz(27) .
+red prime(97) .
+red prime(91) .
+
+*** 2. Otherwise
+
+***(
+  Equations are facts, not a list to go through from the top, so writing
+  an equation last doesn't make it the default. "owise" does: such an
+  equation is used only where no other one fits.
+)
+
+*** 3. Conditions that find things
+
+***(
+  A condition with := matches a pattern and gives names to the parts, like
+  a "let" or "where" in other languages.
+)
+
+fmod TEXT is
+  protecting STRING .
+  protecting NAT .
+  op initials : String -> String .
+  op word : String -> String .
+  vars S W R : String .
+  var N : Nat .
+
+  *** N is the place of the first space, W is before it, R is after it.
+  ceq initials(S) = substr(W, 0, 1) + initials(R)
+    if N := find(S, " ", 0)
+    /\ W := substr(S, 0, N)
+    /\ R := substr(S, N + 1, length(S)) .
+  eq initials(S) = substr(S, 0, 1) [owise] .
+endfm
+
+red initials("Joseph Goguen") .
+red initials("What You See Is What You Get") .
+
+*** The first condition fails when there is no space, because then "find"
+*** gives something that isn't a Nat, so it can't match N. No test needed.
+red find("abc", " ", 0) .
+
+*** Conditions may also match in many ways. Maude tries all of them:
+
+fmod CHANGE is
+  protecting NAT .
+  sorts Coins Answer .
+  subsort Nat < Coins .
+  op __ : Coins Coins -> Coins [ctor assoc comm] .
+  op pay_with_ : Nat Coins -> Answer .
+  op use_and_ : Nat Nat -> Answer [ctor] .
+  op impossible : -> Answer [ctor] .
+  vars N A B : Nat .
+  vars C R : Coins .
+  *** two coins that add up to N, wherever they are
+  ceq pay N with C = use A and B if A B R := C /\ A + B = N .
+  eq pay N with C = impossible [owise] .
+endfm
+
+red pay 30 with 1 2 5 10 20 50 .
+red pay 31 with 2 5 10 20 50 .
+
+*** 4. Order and laziness
+
+***(
+  Maude normally reduces all arguments first. "strat" changes this. Below,
+  strat (1 0) means: reduce argument 1, then the whole thing (that's the 0),
+  and leave argument 2 alone. Now an endless list is no problem, because
+  only the part that someone asks for is ever worked out.
+)
+
+fmod LAZY is
+  protecting NAT .
+  sort Stream .
+  op _:_ : Nat Stream -> Stream [ctor strat (1 0)] .   *** head first, tail never
+  op from : Nat -> Stream .
+  op nth : Nat Stream -> Nat .
+  vars N K : Nat .
+  var S : Stream .
+  eq from(N) = N : from(N + 1) .                       *** never ends
+  eq nth(0, N : S) = N .
+  eq nth(s K, N : S) = nth(K, S) .
+endfm
+
+red from(1) .
+red nth(20, from(1)) .
+
+*** 5. Remembering
+
+*** With "memo" results are stored. Without it, this would take more than
+*** 10^12 rewrites. Look at how few it takes.
+
+fmod FAST-FIB is
+  protecting NAT .
+  op fib : Nat -> Nat [memo] .
+  var N : Nat .
+  eq fib(0) = 0 .
+  eq fib(1) = 1 .
+  eq fib(s s N) = fib(N) + fib(s N) .
+endfm
+
+red fib(60) .

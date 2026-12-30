@@ -1,0 +1,85 @@
+***(
+  Lesson 6. Built-in data
+
+  Numbers, strings and quoted names come with Maude. They live in modules
+  like everything else, and are only faster than what you write yourself.
+)
+
+*** 1. Whole numbers, integers, fractions
+
+fmod DATA is
+  protecting CONVERSION .        *** includes Nat, Int, Rat, Float and String
+  protecting QID .
+endfm
+
+red 17 quo 5 .                   *** quotient
+red 17 rem 5 .                   *** remainder
+red gcd(12, 18) + lcm(4, 6) .
+red 3 - 5 .
+red abs(-7) .
+red modExp(3, 1000, 7) .         *** 3 to the power 1000, modulo 7
+red 1/2 + 1/3 .
+red floor(22/7) .
+red 6 / 3 .                      *** a fraction that turns out to be whole
+
+*** The sorts say more than in most languages. NzNat is a natural number that
+*** isn't zero, which is just what it takes to divide by it.
+red 5 .
+red 0 .
+red -5 .
+
+*** Bits, if you need them:
+red 12 & 10 .
+red 12 | 10 .
+red 1 << 20 .
+
+*** 2. Floating point
+
+*** These are ordinary machine numbers and look like it: 1.0, not 1.
+red 1.0 / 3.0 .
+red sqrt(2.0) .
+red sin(pi / 2.0) .
+red 0.1 + 0.2 == 0.3 .           *** the famous one
+red 1/10 + 2/10 == 3/10 .        *** exact numbers have no such trouble
+
+*** 3. Strings
+
+red "rewriting" + " " + "logic" .
+red length("Maude") .
+red substr("equation", 0, 5) .   *** from position 0, five characters
+red find("banana", "an", 2) .    *** search from position 2
+red find("banana", "x", 0) .
+red upperCase("maude") .
+red "apple" < "banana" .
+
+*** 4. Quoted names
+
+*** 'abc is a name that stands for itself. Handy when you need many
+*** constants and don't want to declare each of them.
+red 'abc == 'abd .
+red string('abc) .
+red qid("abc") .
+
+*** 5. From one to another
+
+red string(255, 16) .            *** a number as text in base 16
+red rat("ff", 16) .              *** and back
+red float(1/3) .
+red rat(0.5) .
+
+*** 6. True and false
+
+red 1 < 2 and 2 < 3 .
+red not true or true .
+red true xor true .
+red true implies false .
+red if 1 < 2 then 'yes else 'no fi .
+
+*** ==  and  =/=  compare any two things after reducing both.
+red 2 + 2 == 4 .
+red 'a =/= 'b .
+
+*** Bool is itself a Maude module, written with equations. Its "and" is
+*** declared associative and commutative, so it can simplify what isn't known:
+red A:Bool and true and A:Bool .
+red A:Bool and not A:Bool .

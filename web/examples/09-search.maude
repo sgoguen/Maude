@@ -1,0 +1,101 @@
+***(
+  Lesson 9. Search: every possible future
+
+  Testing runs a program a few times and hopes. Search looks at every
+  state that can be reached. If a bad one exists you get the shortest way
+  to it, and if there are finitely many states and no bad one, you have a
+  proof.
+)
+
+*** 1. The four arrows
+
+mod JUGS is
+  protecting NAT .
+  sort Jugs .
+  *** A 3-litre jug and a 5-litre jug, a tap and a drain.
+  op small_big_ : Nat Nat -> Jugs [ctor] .
+  vars S B : Nat .
+  rl [fill-small]  : small S big B => small 3 big B .
+  rl [fill-big]    : small S big B => small S big 5 .
+  rl [empty-small] : small S big B => small 0 big B .
+  rl [empty-big]   : small S big B => small S big 0 .
+  crl [small-to-big] : small S big B => small 0 big (S + B) if S + B <= 5 .
+  crl [small-to-big] : small S big B => small sd(S + B, 5) big 5 if S + B > 5 .
+  crl [big-to-small] : small S big B => small (S + B) big 0 if S + B <= 3 .
+  crl [big-to-small] : small S big B => small 3 big sd(S + B, 3) if S + B > 3 .
+endm
+
+***(
+  The question from the film Die Hard 3: measure exactly 4 litres.
+  Search goes breadth first, so the first solution is a shortest one.
+
+    =>1  one step          =>*  any number of steps, also none
+    =>+  one or more       =>!  until nothing more can happen
+)
+
+search [1] small 0 big 0 =>* small S:Nat big 4 .
+
+*** The panel draws the way there. The real Maude prints it when you ask for
+*** the path to the state with that number:
+show path labels 13 .
+
+*** 2. Asking for more than one thing
+
+*** "such that" adds a condition. Which states have 7 litres in total?
+search small 0 big 0 =>* small S:Nat big B:Nat such that S:Nat + B:Nat == 7 .
+
+*** How many states are there at all? Ask for something that never happens
+*** and look at the number of states.
+search small 0 big 0 =>* small 9 big 9 .
+
+*** 3. Deadlocks
+
+***(
+  =>! finds the states where nothing can happen. In a program that should
+  run forever, each of them is a bug. Two threads take two locks, but in
+  a different order:
+)
+
+mod LOCKS is
+  sorts Lock Thread System .
+  subsorts Lock Thread < System .
+  op __ : System System -> System [ctor assoc comm] .
+  ops a b : -> Lock [ctor] .                       *** a lock that is free
+  ops one two : Nat -> Thread [ctor] .             *** and how many locks it has
+  protecting NAT .
+  rl [one-takes-a] : one(0) a => one(1) .
+  rl [one-takes-b] : one(1) b => one(2) .
+  rl [one-done]    : one(2) => one(0) a b .
+  rl [two-takes-b] : two(0) b => two(1) .
+  rl [two-takes-a] : two(1) a => two(2) .
+  rl [two-done]    : two(2) => two(0) a b .
+endm
+
+search one(0) two(0) a b =>! S:System .
+
+*** The whole system is small enough to draw. The states are numbered in the
+*** order in which they were found, and the deadlock is the one with no way out.
+
+*** 4. Proving that nothing goes wrong
+
+*** Safety: are both threads ever in the critical part, with two locks each?
+search one(0) two(0) a b =>* one(2) two(2) S:System .
+search one(0) two(0) a b =>* one(2) two(2) .
+
+*** 5. When there's no end to the states
+
+***(
+  If the states go on forever, so may the search. Give it a limit: [1] stops
+  at the first solution, and [1, 20] also after 20 steps.
+)
+
+mod GROWTH is
+  protecting NAT .
+  sort Cell .
+  op cell : Nat -> Cell [ctor] .
+  var N : Nat .
+  rl [double] : cell(N) => cell(2 * N) .
+  rl [add]    : cell(N) => cell(N + 3) .
+endm
+
+search [1, 12] cell(1) =>* cell(100) .

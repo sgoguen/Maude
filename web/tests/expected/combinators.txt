@@ -1,0 +1,8 @@
+result Term: X
+result Term: A:Term
+result Term: B:Term
+result Term: B:Term
+result Term: # 3
+result Term: # 6
+result Term: # 9
+result Term: # 8

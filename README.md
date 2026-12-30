@@ -8,6 +8,10 @@ Rewriting logic is a logic of concurrent change that can naturally deal with sta
 
 Maude supports in a systematic and efficient way logical reflection. This makes Maude remarkably extensible and powerful, supports an extensible algebra of module composition operations, and allows many advanced metaprogramming and metalanguage applications. Indeed, some of the most interesting applications of Maude are metalanguage applications, in which Maude is used to create executable environments for different logics, theorem provers, languages, and models of computation.
 
+## Try it in the browser
+
+[`web`](web) holds a live editor with a course for beginners. It runs the core of Maude, rewritten in Lean 4 ([`lean`](lean)), as WebAssembly.
+
 ## Get Maude
 
 The latest version of the Maude distribution can be downloaded from the [releases](https://github.com/maude-lang/Maude/releases) section of this repository. Some previous stable and development versions are also available there, together with a summary of their main changes. More detailed notes for each development release are kept in the [doc](doc) directory.

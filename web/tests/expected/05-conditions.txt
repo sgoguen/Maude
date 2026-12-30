@@ -1,0 +1,12 @@
+result NzNat: 21
+result NzNat: 111
+result Bool: true
+result Bool: false
+result String: "JG"
+result String: "WYSIWYG"
+result FindResult: notFound
+result Answer: use 10 and 20
+result Answer: impossible
+result Stream: 1 : from(1 + 1)
+result NzNat: 21
+result NzNat: 1548008755920

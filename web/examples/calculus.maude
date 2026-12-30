@@ -1,0 +1,63 @@
+***(
+  Calculus homework
+
+  The rules for derivatives, as they stand in a schoolbook, are equations.
+  So the schoolbook is the program.
+)
+
+fmod CALCULUS is
+  protecting INT .
+  sort Exp .
+  subsort Int < Exp .
+  ops x y : -> Exp [ctor] .
+  *** "ditto": as + for integers, so also assoc and comm
+  op _+_ : Exp Exp -> Exp [ditto] .
+  op _*_ : Exp Exp -> Exp [ditto] .
+  op _^_ : Exp Nat -> Exp [ditto] .
+  ops sin cos exp : Exp -> Exp [ctor] .
+
+  vars A B : Exp .
+  vars N M : NzInt .
+  vars K L : NzNat .
+
+  *** 1. Tidying up
+  eq 0 + A = A .
+  eq 0 * A = 0 .
+  eq 1 * A = A .
+  eq A ^ 0 = 1 .
+  eq A ^ 1 = A .
+  eq A + A = 2 * A .
+  eq A + N * A = (N + 1) * A .
+  eq N * A + M * A = (N + M) * A .
+  eq A * A = A ^ 2 .
+  eq A * A ^ K = A ^ (K + 1) .
+  eq A ^ K * A ^ L = A ^ (K + L) .
+  eq N * (A + B) = N * A + N * B .
+
+  *** 2. Derivatives with respect to x
+  op d : Exp -> Exp .
+  var C : Int .
+  eq d(C) = 0 .
+  eq d(x) = 1 .
+  eq d(y) = 0 .
+  eq d(A + B) = d(A) + d(B) .
+  eq d(A * B) = d(A) * B + A * d(B) .
+  eq d(A ^ K) = K * A ^ sd(K, 1) * d(A) .
+  eq d(sin(A)) = cos(A) * d(A) .
+  eq d(cos(A)) = -1 * sin(A) * d(A) .
+  eq d(exp(A)) = exp(A) * d(A) .
+endfm
+
+red x + 3 * x + y + x .
+red d(x ^ 3 + 5 * x ^ 2 + 7) .
+red d(sin(x ^ 2)) .
+red d(x * exp(x)) .
+red d(d(d(sin(x)))) .
+
+***(
+  Because + and * are declared commutative, a pattern such as A + N * A finds its
+  two parts anywhere in a long sum. Without it, each equation would
+  be needed in many versions.
+
+  Things to add: a second variable to derive by, or tan.
+)

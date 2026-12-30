@@ -1,0 +1,125 @@
+***(
+  Lesson 3. Sorts: types with a difference
+
+  A sort is a set of things. Sorts can sit inside one another, a thing
+  can move into a smaller sort when it is computed, and you can define a
+  sort by a condition.
+)
+
+*** 1. Sorts inside sorts
+
+fmod ANIMALS is
+  protecting STRING .
+  sorts Animal Bird Fish Pet .
+  subsorts Bird Fish < Animal .          *** every bird is an animal
+  subsort Pet < Animal .
+  ops tweety pingu : -> Bird [ctor] .
+  op nemo : -> Fish [ctor] .
+  op rex : -> Pet [ctor] .
+  op home : Animal -> String .
+  op wings : Bird -> String .
+  var A : Animal .
+  var B : Bird .
+  var F : Fish .
+  eq home(B) = "a nest" .
+  eq home(F) = "the sea" .
+  eq home(rex) = "a kennel" .
+  eq wings(B) = "two" .
+endfm
+
+red home(tweety) .
+red home(nemo) .
+
+*** 2. Mistakes are values
+
+***(
+  Fish have no wings, but Maude doesn't refuse to read this. Sorts that are
+  connected form a "kind", written in square brackets. Something that has a
+  kind but no sort is an error that you can look at.
+)
+
+red wings(nemo) .
+
+*** The same happens with division by zero. There's no crash and no
+*** exception. The expression just never becomes a number.
+
+red in RAT : 1 / 0 .
+red in RAT : 1 / (1 / 2) .
+
+*** 3. Partial operators
+
+***(
+  The first element exists only for lists that aren't empty. Many languages
+  leave this to luck. Here NeList is the sort of non-empty lists, and
+  "head" is defined exactly there.
+)
+
+fmod STACK is
+  protecting NAT .
+  sorts NeStack Stack .
+  subsort NeStack < Stack .
+  op empty : -> Stack [ctor] .
+  op push : Nat Stack -> NeStack [ctor] .
+  op top : NeStack -> Nat .
+  op pop : NeStack -> Stack .
+  var N : Nat .
+  var S : Stack .
+  eq top(push(N, S)) = N .
+  eq pop(push(N, S)) = S .
+endfm
+
+red top(push(7, empty)) .
+red top(pop(push(7, push(8, empty)))) . *** fine: this does have a sort
+red top(empty) .                             *** not a Nat: see the kind
+
+*** 4. Sorts defined by a condition
+
+***(
+  A membership axiom, "mb" or conditional "cmb", says that things of some
+  shape belong to a sort. Few type systems let you say "the lists that are
+  in order" so plainly.
+)
+
+fmod SORTED is
+  protecting NAT .
+  sorts Sorted List .
+  subsort Sorted < List .
+  op nil : -> Sorted [ctor] .
+  op _;_ : Nat List -> List [ctor] .
+  vars N M : Nat .
+  var L : List .
+  mb N ; nil : Sorted .
+  cmb N ; M ; L : Sorted if N <= M /\ M ; L : Sorted .
+endfm
+
+*** Look at the sorts of the results.
+red 1 ; 3 ; 3 ; 8 ; nil .
+red 1 ; 3 ; 2 ; 8 ; nil .
+
+*** You can also ask directly. Each sort comes with a test:
+red (1 ; 3 ; 3 ; 8 ; nil) :: Sorted .
+red (1 ; 3 ; 2 ; 8 ; nil) :: Sorted .
+
+*** 5. One name, many operators
+
+*** An operator may be declared for several sorts. Even + Even gives Even:
+
+fmod PARITY is
+  sorts Even Odd Num .
+  subsorts Even Odd < Num .
+  op 0 : -> Even [ctor] .
+  op s_ : Even -> Odd [ctor] .
+  op s_ : Odd -> Even [ctor] .
+  op s_ : Num -> Num [ctor] .
+  op _+_ : Num Num -> Num .
+  op _+_ : Even Even -> Even .
+  op _+_ : Odd Odd -> Even .
+  vars X Y : Num .
+  eq 0 + Y = Y .
+  eq s X + Y = s (X + Y) .
+endfm
+
+red s 0 + s 0 .
+red s 0 + s s 0 .
+*** Maude knows the sort without computing:
+parse E:Even + F:Even .

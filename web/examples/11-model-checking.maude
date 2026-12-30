@@ -1,0 +1,137 @@
+***(
+  Lesson 11. Model checking: what about time?
+
+  Search answers "can this state be reached?". Some questions are about whole
+  stories instead: does everyone who waits get a turn, and does it stay so
+  forever? For these there is temporal logic:
+
+    [] p        p always holds
+    <> p        p holds at some time
+    p U q       p holds until q does
+    O p         p holds in the next state
+    ~  /\  \/  ->      not, and, or, implies
+
+  Maude's model checker either says "true" or shows a story that breaks the
+  formula.
+)
+
+load model-checker
+
+*** 1. A system
+
+*** Two processes share a printer. There is one key to it.
+
+mod PRINTER is
+  sorts Name Mode Process Room .
+  subsort Process < Room .
+  ops a b : -> Name [ctor] .
+  ops idle waiting printing : -> Mode [ctor] .
+  op [_,_] : Name Mode -> Process [ctor] .
+  op key : -> Room [ctor] .
+  op none : -> Room [ctor] .
+  op __ : Room Room -> Room [ctor assoc comm id: none] .
+  op start : -> Room .
+  var N : Name .
+  eq start = [a, idle] [b, idle] key .
+  rl [ask]   : [N, idle] => [N, waiting] .
+  rl [enter] : [N, waiting] key => [N, printing] .
+  rl [leave] : [N, printing] => [N, idle] key .
+endm
+
+*** 2. The words of the formulas
+
+***(
+  First say what a state is (State), and which basic facts (Prop) hold in it.
+  _|=_ reads "satisfies".
+)
+
+mod PRINTER-FACTS is
+  protecting PRINTER .
+  including MODEL-CHECKER .
+  subsort Room < State .
+  ops waits prints : Name -> Prop [ctor] .
+  var N : Name .
+  var R : Room .
+  var P : Prop .
+  eq [N, waiting] R |= waits(N) = true .
+  eq [N, printing] R |= prints(N) = true .
+  eq R |= P = false [owise] .
+endm
+
+*** 3. Safety: something bad never happens
+
+red modelCheck(start, [] ~ (prints(a) /\ prints(b))) .
+
+*** 4. Liveness: something good does happen
+
+*** Does somebody print again and again?
+red modelCheck(start, [] <> (prints(a) \/ prints(b))) .
+
+*** Does everyone who waits get to print?
+red modelCheck(start, [] (waits(a) -> <> prints(a))) .
+
+***(
+  No! The answer is a counterexample in two parts: a way in, and a
+  loop that can go round forever. Here b keeps taking the key while a waits.
+)
+
+*** 5. Repairing it
+
+*** Instead of a key for anyone, there is a turn, which goes to the other one.
+
+mod POLITE-PRINTER is
+  including PRINTER-FACTS .
+  op turn : Name -> Room [ctor] .
+  op other : Name -> Name .
+  var N : Name .
+  eq other(a) = b .
+  eq other(b) = a .
+  rl [enter] : [N, waiting] turn(N) => [N, printing] .
+  rl [leave] : [N, printing] => [N, idle] turn(other(N)) .
+endm
+
+***(
+  Oops. This module includes the old rules as well, so "leave" may still give
+  back a key. Is that harmful? Don't guess, ask:
+)
+
+red modelCheck([a, idle] [b, idle] turn(a), [] ~ (prints(a) /\ prints(b))) .
+red modelCheck([a, idle] [b, idle] turn(a), [] (waits(a) -> <> prints(a))) .
+
+*** So we write it properly, on its own.
+
+mod TURNS is
+  including MODEL-CHECKER .
+  sorts Name Mode Process Room .
+  subsorts Process < Room < State .
+  ops a b : -> Name [ctor] .
+  ops idle waiting printing : -> Mode [ctor] .
+  op [_,_] : Name Mode -> Process [ctor] .
+  op turn : Name -> Room [ctor] .
+  op none : -> Room [ctor] .
+  op __ : Room Room -> Room [ctor assoc comm id: none] .
+  op other : Name -> Name .
+  ops waits prints : Name -> Prop [ctor] .
+  op start : -> Room .
+  var N : Name .
+  var R : Room .
+  var P : Prop .
+  eq other(a) = b .
+  eq other(b) = a .
+  eq start = [a, idle] [b, idle] turn(a) .
+  rl [ask]   : [N, idle] => [N, waiting] .
+  rl [enter] : [N, waiting] turn(N) => [N, printing] .
+  rl [leave] : [N, printing] => [N, idle] turn(other(N)) .
+  eq [N, waiting] R |= waits(N) = true .
+  eq [N, printing] R |= prints(N) = true .
+  eq R |= P = false [owise] .
+endm
+
+red modelCheck(start, [] ~ (prints(a) /\ prints(b))) .
+red modelCheck(start, [] (waits(a) -> <> prints(a))) .
+red modelCheck(start, [] (waits(b) -> <> prints(b))) .
+
+***(
+  All true. "True" here isn't "we tried it a lot". Every infinite story
+  of this system has the property.
+)

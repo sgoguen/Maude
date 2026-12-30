@@ -1,0 +1,94 @@
+***(
+  Lesson 13. What else Maude can do
+
+  This page runs a new version of the core of Maude, written in Lean and
+  compiled for the browser. The original, written in C++, has more. Here
+  is a look at it. These parts are in comments, because they don't run here.
+  The answers were copied from Maude 3.5.1.
+)
+
+*** 1. Programs about programs
+
+***(
+  Maude can hold a Maude module as data, and run it, change it or
+  analyse it. This is called reflection. Many tools for Maude are
+  written in Maude in this way.
+
+    red in META-LEVEL : metaReduce(upModule('NAT, false),
+                                   '_+_['s_^2['0.Zero], 's_['0.Zero]]) .
+
+    result ResultPair: {'s_^3['0.Zero], 'NzNat}
+
+  In go the module NAT and the expression 2 + 1, both as data. Out come the
+  result, 3, and its sort.
+)
+
+*** 2. Solving instead of calculating
+
+***(
+  Matching fills in the variables of a pattern. Unification fills in variables
+  on both sides, modulo the laws that you gave (assoc, comm and so on).
+
+    fmod BAG is
+      sort Bag .
+      ops a b : -> Bag [ctor] .
+      op __ : Bag Bag -> Bag [ctor assoc comm] .
+    endfm
+
+    unify X:Bag a =? Y:Bag b .
+
+    Unifier 1
+    X:Bag --> b #1:Bag
+    Y:Bag --> a #1:Bag
+
+    Unifier 2
+    X:Bag --> b
+    Y:Bag --> a
+
+  Narrowing uses this to run rules on states with unknown parts: it is search
+  for infinitely many starting states at once.
+)
+
+*** 3. And also
+
+***(
+  *  object-oriented modules, "omod", with classes and inheritance
+  *  numbers with constraints, through SMT solvers
+  *  files, sockets and processes, for programs that talk to the world
+)
+
+*** 4. What people do with it
+
+***(
+  Because you can make up any notation and give it a meaning with rules, Maude
+  is popular for describing languages and systems precisely. There are
+  formal definitions of real programming languages in this style, analysers of
+  cryptographic protocols (Maude-NPA), and models of networks and cells.
+
+  Where to read on:
+
+    the manual      https://maude.cs.illinois.edu
+    the source      https://github.com/maude-lang/Maude
+    this version    https://github.com/sgoguen/Maude
+)
+
+*** So that there is something to run here as well: the family tree.
+*** Maude grew out of OBJ, by Joseph Goguen and others.
+
+fmod FAMILY is
+  protecting QID .
+  op descends_from_ : Qid Qid -> Bool .
+  op parent : Qid ~> Qid .       *** ~> means partial: not everyone has one
+  vars A B P : Qid .
+  eq parent('Maude) = 'OBJ3 .
+  eq parent('CafeOBJ) = 'OBJ3 .
+  eq parent('BOBJ) = 'OBJ3 .
+  eq parent('OBJ3) = 'OBJ2 .
+  eq parent('OBJ2) = 'OBJ .
+  eq descends A from A = true .
+  ceq descends A from B = descends P from B if P := parent(A) .
+  eq descends A from B = false [owise] .
+endfm
+
+red descends 'Maude from 'OBJ .
+red descends 'BOBJ from 'Maude .

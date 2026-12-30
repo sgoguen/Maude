@@ -1,0 +1,5 @@
+result PosRat: 3/2
+result Bool: true
+result Sentence: a dog was chased by the cat
+result Sentence: the cat was followed by a dog
+result NzNat: 3

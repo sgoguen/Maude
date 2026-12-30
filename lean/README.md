@@ -83,3 +83,5 @@ On equational code it is roughly seven times slower than the C++ version
 | `Maude/Buchi.lean`, `ModelCheck.lean` | LTL to Büchi automata, model checking |
 | `Maude/Strat.lean` | strategy language |
 | `Maude/Repl.lean`, `Main.lean` | commands and the loop |
+| `Maude/Web.lean`, `Maude/J.lean` | entry points of the browser editor in `../web`, which answer in JSON |
+| `WebTest.lean` | runs the browser entry points natively |

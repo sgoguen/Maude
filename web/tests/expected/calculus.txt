@@ -1,0 +1,5 @@
+result Exp: y + x * 5
+result Exp: x * 10 + 3 * x ^ 2
+result Exp: x * 2 * cos(x ^ 2)
+result Exp: exp(x) + x * exp(x)
+result Exp: -1 * cos(x)

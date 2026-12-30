@@ -1,0 +1,119 @@
+***(
+  Lesson 8. Rules: things that happen
+
+  2 + 2 = 4 isn't an event. Nothing happens, it's just true. But a light
+  going from red to green is an event: before and after are different.
+  Maude keeps the two apart:
+
+    eq  a = b     a and b are the same thing      goes in fmod and mod
+    rl  a => b    a can become b                  goes in mod only
+
+  A state of a system is an expression, simplified by the equations.
+  A step from one state to the next is a rule.
+)
+
+*** 1. A clock
+
+mod CLOCK is
+  protecting NAT .
+  sort Clock .
+  op clock : Nat -> Clock [ctor] .
+  var H : Nat .
+  rl [tick] : clock(H) => clock((H + 1) rem 12) .
+endm
+
+*** This runs forever, so say how many steps you want. The panel shows each
+*** state on the way.
+rewrite [5] clock(9) .
+
+*** "continue" goes on from there.
+continue 3 .
+
+*** "reduce" uses only equations, so to it, this is finished:
+reduce clock(9) .
+
+*** 2. Choices
+
+***(
+  Rules may compete. A particle moves left or right, and a pattern can apply
+  in many places at once. "rewrite" picks one possible future. (It takes
+  turns between rules, so that none is forgotten.)
+)
+
+mod WALK is
+  protecting INT .
+  sort Place .
+  op at : Int -> Place [ctor] .
+  var X : Int .
+  rl [left]  : at(X) => at(X - 1) .
+  rl [right] : at(X) => at(X + 1) .
+endm
+
+rewrite [6] at(0) .
+
+*** To see all futures, use "search". =>1 means after one step, =>+ after one
+*** or more, =>* after any number. [,3] limits the depth to three steps.
+search at(0) =>1 P:Place .
+search [,3] at(0) =>* at(3) .
+
+*** 3. Many things at once
+
+***(
+  Here a soup of molecules reacts. Each rule talks about the molecules that
+  it needs and says nothing about the others. So reactions in different places
+  don't get in each other's way: this is how Maude describes concurrency.
+)
+
+mod CHEMISTRY is
+  sorts Molecule Soup .
+  subsort Molecule < Soup .
+  ops H2 O2 H2O C CO2 : -> Molecule [ctor] .
+  op __ : Soup Soup -> Soup [ctor assoc comm] .
+  rl [water] : H2 H2 O2 => H2O H2O .
+  rl [burn]  : C O2 => CO2 .
+endm
+
+rewrite H2 H2 H2 H2 O2 O2 C .
+
+*** There's too little oxygen for everything, so it depends on who comes first:
+search H2 H2 H2 H2 O2 O2 C =>! S:Soup .
+
+*** 4. Rules with conditions
+
+mod THERMOSTAT is
+  protecting INT .
+  sorts Heating Room .
+  ops on off : -> Heating [ctor] .
+  op room : Int Heating -> Room [ctor] .
+  var T : Int .
+  crl [warmer]     : room(T, on)  => room(T + 1, on)  if T < 22 .
+  crl [colder]     : room(T, off) => room(T - 1, off) if T > 18 .
+  crl [switch-off] : room(T, on)  => room(T, off) if T >= 22 .
+  crl [switch-on]  : room(T, off) => room(T, on)  if T <= 18 .
+endm
+
+rewrite [12] room(20, on) .
+
+*** Can the room ever get colder than 18 or hotter than 22?
+search room(20, on) =>* room(T:Int, H:Heating) such that T:Int < 18 or T:Int > 22 .
+
+*** 5. Fair or not
+
+***(
+  "rewrite" starts again from the top after every step, and may spend all
+  its time on the first thing that it finds. "frewrite" (fair) gives every
+  part of the state a turn.
+)
+
+mod RACE is
+  protecting NAT .
+  sorts Runner Race .
+  subsort Runner < Race .
+  op run : Nat -> Runner [ctor] .
+  op _vs_ : Race Race -> Race [ctor] .
+  var N : Nat .
+  rl [step] : run(N) => run(N + 1) .
+endm
+
+rewrite  [10] run(0) vs run(0) .
+frewrite [10] run(0) vs run(0) .

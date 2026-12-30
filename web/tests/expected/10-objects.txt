@@ -1,0 +1,9 @@
+result Configuration: < 'ann : Account | balance : 35 > < 'bob : Account | balance : 120 >
+Solution 1 (state 4) ; C:Configuration --> debit('ann, 80) < 'ann : Account | balance : 70 >
+Solution 2 (state 5) ; C:Configuration --> debit('ann, 60) < 'ann : Account | balance : 50 >
+No more solutions.
+No solution.
+result Configuration: < 'ann : Client | state : happy > < 'bob : Client | state : unlucky > < 'shop : Server | stock : 0 >
+Solution 1 (state 18) ; C:Configuration --> < 'ann : Client | state : happy > < 'bob : Client | state : unlucky > < 'shop : Server | stock : 0 >
+Solution 2 (state 19) ; C:Configuration --> < 'ann : Client | state : unlucky > < 'bob : Client | state : happy > < 'shop : Server | stock : 0 >
+No more solutions.

@@ -1,0 +1,7 @@
+Solution 1 (state 10) ; S:State --> table 3 : waits(0) waits(1) waits(2)
+No more solutions.
+Solution 1 (state 71) ; S:State --> table 5 : waits(0) waits(1) waits(2) waits(3) waits(4)
+No more solutions.
+No solution.
+No solution.
+No solution.

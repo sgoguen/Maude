@@ -1,0 +1,65 @@
+***(
+  The smallest programming language
+
+  Three equations are enough for a language in which everything that can be
+  computed at all can be computed. It has no variables. Moses Schoenfinkel
+  found it in 1920, before there were computers.
+)
+
+fmod SKI is
+  sort Term .
+  ops S K I : -> Term [ctor] .
+  op __ : Term Term -> Term [ctor gather (E e)] .   *** f x: apply f to x
+  vars X Y Z : Term .
+  eq I X = X .                                      *** gives back what it gets
+  eq K X Y = X .                                    *** forgets the second
+  eq S X Y Z = X Z (Y Z) .                          *** shares Z between X and Y
+endfm
+
+*** S K K does the same as I, whatever comes after it:
+red S K K X:Term .
+
+*** 1. Yes and no
+
+*** "True" picks the first of two things and "false" the second.
+fmod BOOLEANS is
+  protecting SKI .
+  ops true false not : -> Term .
+  eq true = K .
+  eq false = K I .
+  eq not = S (S I (K false)) (K true) .
+endfm
+
+red true  A:Term B:Term .
+red false A:Term B:Term .
+red not true  A:Term B:Term .
+
+*** 2. Numbers
+
+*** The number 3 is "do it three times". To see one, let it count.
+fmod NUMERALS is
+  protecting SKI .
+  protecting NAT .
+  ops zero one two three compose : -> Term .
+  op inc : -> Term [ctor] .
+  op #_ : Nat -> Term [ctor] .
+  var N : Nat .
+  eq inc (# N) = # (N + 1) .
+  eq compose = S (K S) K .
+  eq zero = K I .
+  eq one = I .
+  eq two = S compose I .
+  eq three = S compose two .
+endfm
+
+red three inc (# 0) .
+red compose two three inc (# 0) .       *** 2 times 3
+red two three inc (# 0) .               *** 3 to the power 2
+red three two inc (# 0) .               *** 2 to the power 3
+
+*** 3. Not everything ends
+
+*** S I I (S I I) turns into itself, for ever. Remove the stars and watch
+*** the page stop it after ten seconds:
+
+*** red S I I (S I I) .

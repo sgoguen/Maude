@@ -1,0 +1,129 @@
+***(
+  Lesson 4. Matching: let Maude find it
+
+  In lesson 1 a pattern had to fit exactly. Here is the feature that
+  sets Maude apart. You can tell it laws that an operator obeys:
+
+    assoc     (a b) c = a (b c)       brackets don't matter
+    comm      a b = b a               order doesn't matter
+    id: e     a e = a                 e is nothing
+    idem      a a = a                 repeats don't matter
+
+  Maude doesn't use these as equations. It builds them into matching:
+  a pattern fits if it fits in any arrangement.
+)
+
+*** 1. Lists: assoc and id
+
+fmod WORDS is
+  protecting QID .                         *** quoted names, such as 'this
+  sort List .
+  subsort Qid < List .
+  op nil : -> List [ctor] .
+  op __ : List List -> List [ctor assoc id: nil] .
+
+  ops first last : List -> List .
+  op _in_ : Qid List -> Bool .
+  op reverse : List -> List .
+  op palindrome : List -> Bool .
+  vars A B : Qid .
+  vars L M : List .
+
+  eq first(A L) = A .
+  eq last(L A) = A .                       *** take it from the other end
+  eq A in L A M = true .                   *** it's in there somewhere
+  eq A in L = false [owise] .
+  eq reverse(nil) = nil .
+  eq reverse(A L) = reverse(L) A .
+  eq palindrome(nil) = true .
+  eq palindrome(A) = true .
+  eq palindrome(A L A) = palindrome(L) .   *** both ends at once
+  eq palindrome(L) = false [owise] .
+endfm
+
+red first('to 'be 'or 'not) .
+red last('to 'be 'or 'not) .
+red 'or in 'to 'be 'or 'not .
+red reverse('to 'be 'or 'not) .
+red palindrome('n 'o 'o 'n) .
+red palindrome('n 'o 'w) .
+
+*** Every way to cut a list in two. The empty list fits because of id: nil.
+match L M <=? 'a 'b 'c .
+
+*** 2. Bags: assoc and comm
+
+***(
+  Now the order goes as well. This one equation sorts out a hand of
+  cards: any two equal cards, wherever they are, make a pair.
+)
+
+fmod CARDS is
+  protecting NAT .
+  sorts Card Hand .
+  subsort Card < Hand .
+  ops 7' 8' 9' J Q K : -> Card [ctor] .
+  op none : -> Hand [ctor] .
+  op __ : Hand Hand -> Hand [ctor assoc comm id: none] .
+  op pairs : Hand -> Nat .
+  var C : Card .
+  var H : Hand .
+  eq pairs(C C H) = 1 + pairs(H) .
+  eq pairs(H) = 0 [owise] .
+endfm
+
+red pairs(7' K J 7' Q K) .
+red J Q K == K J Q .
+
+*** All the ways to pick a pair and see what is left:
+match C C H <=? 7' K J 7' Q K .
+
+*** 3. Sets: a law more
+
+***(
+  In a set, repeats don't matter either. "idem" can't be combined with
+  assoc, so this is written as an ordinary equation.
+)
+
+fmod COLOURS is
+  sorts Colour Set .
+  subsort Colour < Set .
+  ops red green blue white : -> Colour [ctor] .
+  op {} : -> Set [ctor] .
+  op _,_ : Set Set -> Set [ctor assoc comm id: {}] .
+  op _minus_ : Set Set -> Set .
+  var C : Colour .
+  vars S T : Set .
+  eq C, C = C .
+  eq (C, S) minus (C, T) = S minus (C, T) .
+  eq S minus T = S [owise] .
+endfm
+
+red red, blue, red, red, green .
+red (red, green, blue) minus (blue, white) .
+
+*** 4. Matching a part
+
+***(
+  "xmatch" also finds the pattern in a part of the expression. Equations
+  always work like this. That's why C, C = C above was enough, although
+  the set had five elements.
+)
+
+xmatch C, D:Colour <=? red, green, blue .
+
+*** 5. A whole algorithm in one line
+
+*** Bubble sort: if two neighbours are the wrong way round, swap them.
+*** The pattern finds the neighbours, and rewriting does the repeating.
+
+fmod SORT is
+  protecting NAT .
+  sort List .
+  subsort Nat < List .
+  op __ : List List -> List [ctor assoc] .
+  vars N M : Nat .
+  ceq N M = M N if N > M .
+endfm
+
+red 5 2 9 1 5 6 .

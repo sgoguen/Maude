@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Learn Maude live</title>
+<meta name="description" content="A live editor and tutorial for the Maude language: rewriting, search and model checking, with results beside the code. Runs in your browser.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%233b1248'/%3E%3Cpath d='M7 11h12M7 21h12M17 6l9 10-9 10' fill='none' stroke='%23ffb27a' stroke-width='3'/%3E%3C/svg%3E">
+<style>
+:root{color-scheme:light dark;--bar:#3b1248;--bg:light-dark(#fff,#150b1a);--side:light-dark(#f7f3f9,#1e1126);--ink:light-dark(#2a1433,#ece2f1);--prose:light-dark(#5b4666,#bba9c6);--mute:light-dark(#6a5573,#a995b3);--line:light-dark(#ddd1e3,#402a4b);--hot:light-dark(#a83c07,#ffa061);--ok:light-dark(#1b6e4b,#6fd6a4);--bad:light-dark(#b3261e,#ff8a80);--warn:light-dark(#7d5200,#ffc266);--lit:light-dark(#8a4b00,#f2c27d);--sel:light-dark(#ebdff1,#3a2347);--kw:light-dark(#6b2fb3,#c9a2ff);--mono:ui-monospace,"SF Mono",Menlo,"Cascadia Mono",Consolas,"DejaVu Sans Mono",monospace;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 var(--sans);display:flex;flex-direction:column;overflow:hidden}
+button,select{font:500 15px var(--sans)}
+:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+header{background:var(--bar);color:#fff;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 16px}
+h1{font:700 22px/1 var(--sans);margin:0 4px 0 0}
+header select,header button{min-height:44px;border-radius:6px;border:1px solid #8a5f9a;background:#54246a;color:#fff;padding:0 12px}
+header select{font-size:16px;max-width:320px;flex:0 1 320px}
+header button:hover{background:#6b3485}
+header select option,header select optgroup{background:#fff;color:#2a1433}
+#next{background:#ffb27a;border-color:#ffb27a;color:#2a1433}#next:hover{background:#ffc79e}
+#state{margin-left:auto;font-size:15px;display:flex;align-items:center;gap:10px}
+#stop{background:#c2331f;border-color:#c2331f}
+main{flex:1;display:grid;grid-template-columns:minmax(0,var(--w,56%)) 9px minmax(0,1fr);min-height:0}
+#ed{min-height:0;overflow:hidden}
+#grip{cursor:col-resize;background:var(--side);border-inline:1px solid var(--line);touch-action:none}
+#grip:hover,#grip:focus-visible{background:var(--sel)}
+#info{overflow:auto;background:var(--side);padding:14px 16px 40px}
+#info h2{font:700 15px var(--sans);margin:0 0 8px;color:var(--mute);display:flex;justify-content:space-between;gap:12px}
+#info h2 span,#info h3 span{font-weight:400;color:var(--mute)}
+#info h3{font:700 15px var(--sans);margin:18px 0 6px;display:flex;justify-content:space-between;gap:12px}
+#here{min-height:120px;margin-bottom:26px}
+#here .big{font:500 20px/1.4 var(--mono);color:var(--hot);overflow-wrap:anywhere;margin:2px 0;white-space:pre-wrap}
+#here .in{font:400 14px/1.5 var(--mono);overflow-wrap:anywhere;margin:0 0 4px;color:var(--prose)}
+.meta{color:var(--mute);font-size:15px;margin:6px 0 10px}
+#here .long{font-size:15px}
+.bad{color:var(--bad)}.warn{color:var(--warn)}
+.msg{white-space:pre-wrap;font:400 15px/1.5 var(--mono);overflow-wrap:anywhere;margin:0 0 8px}
+.steps{list-style:none;margin:0;padding:0;counter-reset:n}
+.steps li{counter-increment:n;display:grid;grid-template-columns:2.6em minmax(0,1fr);padding:7px 0;border-top:1px solid var(--line);font:400 14px/1.5 var(--mono);overflow-wrap:anywhere}
+.steps li::before{content:counter(n);color:var(--mute)}
+.steps .eq,.steps .sb{color:var(--mute);display:block;font-size:13px}
+.steps b{font-weight:500;color:var(--hot)}
+.path{list-style:none;margin:6px 0 0;padding:0 0 0 18px;border-left:2px solid var(--line);font:400 14px/1.5 var(--mono)}
+.path li{padding:0 0 10px;position:relative}
+.path li:last-child{padding-bottom:0}
+.path li::before{content:"";position:absolute;left:-24px;bottom:16px;width:10px;height:10px;border-radius:50%;background:var(--side);border:2px solid var(--mute)}
+.path li:last-child::before{bottom:6px;background:var(--hot);border-color:var(--hot)}
+.path .rule{display:block;color:var(--kw);font-size:13px}
+.path .rule::before{content:"↓ "}
+.path .st{display:block;overflow-wrap:anywhere;white-space:pre-wrap}
+.path .loop{background:var(--sel);box-shadow:-18px 0 0 var(--sel);padding-inline-end:8px}
+.path .loop::before{border-color:var(--hot)}
+.sol{border-top:1px solid var(--line)}.sol h3{margin-top:10px!important}
+summary{cursor:pointer;color:var(--mute);font-size:15px;min-height:32px;padding:4px 0}
+.bind{font-size:15px!important;margin:4px 0 8px!important;grid-template-columns:fit-content(45%) minmax(0,1fr)!important}
+.bind dt::after{content:" ="}.bind dd{color:var(--hot)}.bind dt{font-family:var(--mono);overflow-wrap:anywhere}
+.graph{overflow:auto;max-height:70vh;padding:4px 0}
+.graph svg{display:block;max-width:100%;height:auto;margin:0 auto}
+.arc{fill:none;stroke:var(--mute);stroke-width:1.3;opacity:.75}.arc.hot{stroke:var(--hot);stroke-width:2.6;opacity:1}
+#tip path{fill:var(--mute)}#tiphot path{fill:var(--hot)}
+.node{cursor:pointer}.node circle{fill:var(--bg);stroke:var(--mute);stroke-width:1.5}
+.node text{font:500 13px var(--sans);fill:var(--ink);text-anchor:middle}
+.node.goal circle{fill:var(--hot);stroke:var(--hot)}.node.goal text{fill:var(--bg)}
+.node.stuck circle{stroke:var(--ink);stroke-width:2;stroke-dasharray:3 3}
+.node:hover circle,.node.on circle{stroke:var(--kw);stroke-width:3.5}
+.pick code{font:400 14px var(--mono);color:var(--ink);overflow-wrap:anywhere}
+dl{margin:0;display:grid;grid-template-columns:6.4em minmax(0,1fr);gap:5px 10px;font-size:14px}
+dt{color:var(--mute)}dd{margin:0;font-family:var(--mono);overflow-wrap:anywhere;white-space:pre-wrap}
+dd div{padding-left:1.6em;text-indent:-1.6em}
+dd i{font-style:normal;color:var(--mute)}
+#all button{display:grid;grid-template-columns:2.8em minmax(0,1fr);width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--line);color:inherit;padding:8px 0;min-height:40px;cursor:pointer;font:400 14px/1.45 var(--mono);overflow-wrap:anywhere;white-space:pre-wrap}
+#all button.head{font:700 15px var(--sans);grid-template-columns:0 1fr;margin-top:14px;border:0;color:var(--ink)}
+#all button.bad{color:var(--bad)}#all button.warn{color:var(--warn)}
+#all button:hover,#all button[aria-current=true]{background:var(--sel)}
+#all .ln{color:var(--mute);padding-left:4px}
+#all em{font-style:normal;color:var(--hot);font-weight:500}
+#about{color:var(--mute);font-size:14px;margin-top:26px}#about a{color:inherit}
+@media(max-width:760px){main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,55fr) minmax(0,45fr)}#grip{display:none}#info{border-top:1px solid var(--line)}#state{margin-left:0;flex:1}h1{display:none}header{padding:8px}#state{flex:0 0 auto}#status{font-size:13px;line-height:1.25;max-width:76px}header select{flex:1 1 200px}#copy,#new{display:none}}
+.cm-editor{height:100%;background:var(--bg);color:var(--ink);font-size:15px}
+.cm-editor.cm-focused{outline:none}
+.cm-scroller{font-family:var(--mono)!important;line-height:1.6!important}
+.cm-gutters{background:var(--bg)!important;color:var(--mute)!important;border:0!important}
+.cm-activeLine,.cm-activeLineGutter{background:light-dark(#3b12480a,#ffffff0a)!important}
+.cm-cursor{border-left-color:var(--ink)!important;border-left-width:2px!important}
+.cm-selectionBackground{background:var(--sel)!important}
+.cm-ghost{color:var(--hot);padding-left:1.6em;font-size:.94em;font-weight:500}
+.cm-ghost.err{color:var(--bad)}.cm-ghost.wrn{color:var(--warn)}
+.cm-pending{box-shadow:inset 4px 0 0 var(--warn)}
+.cm-tooltip{background:var(--bg)!important;color:var(--ink)!important;border:1px solid var(--line)!important;font-size:14px}
+.cm-tooltip-autocomplete li[aria-selected]{background:var(--sel)!important;color:var(--ink)!important}
+.cm-diagnosticText{white-space:pre-wrap;font-family:var(--mono)}
+.cm-panels{background:var(--side)!important;color:var(--ink)!important}
+</style>
+</head>
+<body>
+<header>
+  <h1>Maude</h1>
+  <select id="file" aria-label="Lesson or document"></select>
+  <button id="next" hidden>Next</button>
+  <button id="new">New</button>
+  <button id="reset" hidden>Restore original</button>
+  <button id="copy">Copy</button>
+  <div id="state"><span id="status" role="status">Loading…</span><button id="stop" hidden>Stop</button></div>
+</header>
+<main>
+  <div id="ed"></div>
+  <div id="grip" role="separator" aria-orientation="vertical" aria-label="Resize panes" tabindex="0"></div>
+  <aside id="info" aria-label="Live output">
+    <section id="here"><h2>At the cursor</h2><p class="meta">Loading…</p></section>
+    <section id="all"></section>
+    <p id="about">Runs the core of Maude, rewritten in Lean 4 in <a href="https://github.com/sgoguen/Maude">sgoguen/Maude</a>, in your browser. What you type stays on this device. <a href="https://maude.cs.illinois.edu">Maude</a> itself is by SRI International and the University of Illinois.</p>
+  </aside>
+</main>
+<script src="vendor/codemirror.js"></script>
+<script src="output.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,70 @@
+***(
+  The dining philosophers
+
+  Philosophers sit round a table with one fork between each two of them. To eat,
+  one needs both neighbouring forks. Everybody takes the left fork first,
+  and then the right one. Dijkstra made this up in 1965 to show how computers
+  that share things can get stuck.
+)
+
+mod TABLE is
+  protecting NAT .
+  sorts Thing Table State .
+  subsort Thing < Table .
+  op fork : Nat -> Thing [ctor] .
+  ops thinks waits eats : Nat -> Thing [ctor] .
+  op nothing : -> Table [ctor] .
+  op __ : Table Table -> Table [ctor assoc comm id: nothing] .
+  op table_:_ : Nat Table -> State [ctor] .        *** the size, and what's there
+
+  *** any number of philosophers, 0 to N - 1
+  op dinner : Nat -> State .
+  op seats : Nat -> Table .
+  vars N I : Nat .
+  var T : Table .
+  eq dinner(N) = table N : seats(N) .
+  eq seats(0) = nothing .
+  eq seats(s I) = thinks(I) fork(I) seats(I) .
+
+  op right : Nat Nat -> Nat .                      *** the fork on the right of I
+  eq right(I, N) = (I + 1) rem N .
+endm
+
+mod GREEDY is
+  protecting TABLE .
+  vars N I J : Nat .
+  var T : Table .
+  rl  [first]  : table N : thinks(I) fork(I) T => table N : waits(I) T .
+  crl [second] : table N : waits(I) fork(J) T => table N : eats(I) T if J = right(I, N) .
+  rl  [done]   : table N : eats(I) T => table N : thinks(I) fork(I) fork(right(I, N)) T .
+endm
+
+*** Is there a state in which nobody can do anything?
+search dinner(3) =>! S:State .
+
+*** Everyone holds one fork and waits, for ever. The panel shows how it
+*** came to this. It's the same with more of them:
+search dinner(5) =>! S:State .
+
+***(
+  The repair: number the forks, and always take the lower number first. Then
+  the last philosopher starts with the right fork, and the circle is broken.
+)
+
+mod ORDERED is
+  protecting TABLE .
+  vars N I J : Nat .
+  var T : Table .
+  crl [first]  : table N : thinks(I) fork(J) T => table N : waits(I) T
+                 if J = min(I, right(I, N)) .
+  crl [second] : table N : waits(I) fork(J) T => table N : eats(I) T
+                 if J = max(I, right(I, N)) .
+  rl  [done]   : table N : eats(I) T => table N : thinks(I) fork(I) fork(right(I, N)) T .
+endm
+
+search dinner(3) =>! S:State .
+search dinner(5) =>! S:State .
+
+*** No solution, so it never gets stuck. And do neighbours ever eat at the
+*** same time? They would share a fork.
+search dinner(5) =>* table 5 : eats(1) eats(2) T:Table .

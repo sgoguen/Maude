@@ -1,0 +1,8 @@
+result Bool: true
+result Bool: true
+result ModelCheckResult: counterexample({key [a, idle] [b, idle], 'ask}, {key [a, waiting] [b, idle], 'ask} {key [a, waiting] [b, waiting], 'enter} {[a, waiting] [b, printing], 'leave})
+result Bool: true
+result ModelCheckResult: counterexample({turn(a) [a, idle] [b, idle], 'ask} {turn(a) [a, waiting] [b, idle], 'enter} {[a, printing] [b, idle], 'leave} {turn(b) [a, idle] [b, idle], 'ask} {turn(b) [a, waiting] [b, idle], 'ask} {turn(b) [a, waiting] [b, waiting], 'enter}, {[a, waiting] [b, printing], 'leave} {key [a, waiting] [b, idle], 'ask} {key [a, waiting] [b, waiting], 'enter})
+result Bool: true
+result Bool: true
+result Bool: true

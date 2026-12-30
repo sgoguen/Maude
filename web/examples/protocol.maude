@@ -1,0 +1,112 @@
+***(
+  Breaking a security protocol
+
+  In 1978 Needham and Schroeder published a way for two people to make sure who
+  they are talking to. It's three messages long. It was studied for years, and
+  only in 1995 did Gavin Lowe find that a third person can fool them. He then
+  showed that a tool which searches, like this one, finds the hole by itself.
+
+  { M } for B    is a message that only B can open (encrypted with B's key).
+  na and nb      are secret random numbers, made by Alice and Bob.
+
+    1.  Alice to Bob    { na, alice } for bob      It's me, and here is a secret.
+    2.  Bob to Alice    { na, nb } for alice       I could read it. Here's mine.
+    3.  Alice to Bob    { nb } for bob             I could read yours.
+
+  At the end both believe that they talk to each other, as only the right
+  person can have opened each message. Correct?
+)
+
+*** 1. The world
+
+mod NETWORK is
+  sorts Person Secret Content Item World .
+  subsort Secret < Content .
+  subsort Item < World .
+  ops alice bob eve : -> Person [ctor] .
+  ops na nb : -> Secret [ctor] .
+  op _,_ : Secret Person -> Content [ctor] .
+  op _,_ : Secret Secret -> Content [ctor] .
+  op _,_by_ : Secret Secret Person -> Content [ctor] .
+  op {_}for_ : Content Person -> Item [ctor prec 20] .   *** all can see it
+
+  op __ : World World -> World [ctor assoc comm] .
+  var W : Item .
+  eq W W = W .                                       *** seen once is seen for ever
+
+  *** how far Alice and Bob are, and with whom they think they're talking
+  ops alice-ready bob-ready : -> Item [ctor] .
+  ops alice-waits-for alice-trusts : Person -> Item [ctor] .
+  ops bob-waits-for bob-trusts : Person -> Item [ctor] .
+
+  *** 2. Eve
+  *** She sees every message, opens those for her, and sends what she likes,
+  *** made of secrets that she knows. She can't break the encryption.
+  op eve-knows : Secret -> Item [ctor] .
+  vars X Y : Secret .
+  vars A B : Person .
+  rl [eve-opens] : { X, A } for eve => { X, A } for eve eve-knows(X) .
+  rl [eve-opens] : { X } for eve => { X } for eve eve-knows(X) .
+  rl [eve-opens] : { X, Y } for eve => { X, Y } for eve eve-knows(X) eve-knows(Y) .
+  rl [eve-writes-as-alice] : eve-knows(X) => eve-knows(X) { X, alice } for bob .
+  rl [eve-writes-as-eve]   : eve-knows(X) => eve-knows(X) { X, eve } for bob .
+  rl [eve-answers]         : eve-knows(X) => eve-knows(X) { X } for bob .
+
+  *** Alice may want to talk to Bob, or to Eve, who is a person like others.
+  rl [alice-calls-bob] : alice-ready
+                      => alice-waits-for(bob) { na, alice } for bob .
+  rl [alice-calls-eve] : alice-ready
+                      => alice-waits-for(eve) { na, alice } for eve .
+endm
+
+*** 3. The protocol of 1978
+
+mod PROTOCOL-1978 is
+  including NETWORK .
+  vars X : Secret .
+  vars A B : Person .
+  rl [bob-answers] : bob-ready { X, A } for bob
+                  => bob-waits-for(A) { X, A } for bob { X, nb } for A .
+  rl [alice-confirms] : alice-waits-for(B) { na, X } for alice
+                     => alice-trusts(B) { na, X } for alice { X } for B .
+  rl [bob-is-sure] : bob-waits-for(A) { nb } for bob
+                  => bob-trusts(A) { nb } for bob .
+endm
+
+*** It works when everyone is honest:
+search [1] alice-ready bob-ready =>* alice-trusts(bob) bob-trusts(alice) W:World .
+
+*** Can Bob be sure that he's talking to Alice, while Alice has never called Bob?
+search [1] alice-ready bob-ready =>* alice-trusts(eve) bob-trusts(alice) W:World .
+
+***(
+  Yes. Read the path in the panel. Alice calls Eve, who is honest as far
+  as Alice knows. Eve passes the call on to Bob under Alice's name. Alice
+  herself then opens Bob's answer for Eve. Bob now tells his secrets to Eve.
+)
+
+*** 4. Lowe's repair
+
+*** One more word in message 2: who is answering.
+
+mod PROTOCOL-1995 is
+  including NETWORK .
+  vars X : Secret .
+  vars A B : Person .
+  rl [bob-answers] : bob-ready { X, A } for bob
+                  => bob-waits-for(A) { X, A } for bob { X, nb by bob } for A .
+  rl [alice-confirms] : alice-waits-for(B) { na, X by B } for alice
+                     => alice-trusts(B) { na, X by B } for alice { X } for B .
+  rl [bob-is-sure] : bob-waits-for(A) { nb } for bob
+                  => bob-trusts(A) { nb } for bob .
+endm
+
+search [1] alice-ready bob-ready =>* alice-trusts(bob) bob-trusts(alice) W:World .
+search alice-ready bob-ready =>* alice-trusts(eve) bob-trusts(alice) W:World .
+search alice-ready bob-ready =>* alice-waits-for(eve) bob-trusts(alice) W:World .
+
+***(
+  No solution, in all the states that this model has. That's worth a
+  lot, but mind the small print: one conversation, and an Eve who can only do
+  what we thought of. Real tools for this, such as Maude-NPA, go much further.
+)

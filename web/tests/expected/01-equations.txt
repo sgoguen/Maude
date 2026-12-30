@@ -1,0 +1,8 @@
+result Number: s s s s 0
+result Number: s s s s s s 0
+result NzNat: 120
+result NzNat: 30414093201713378043612608166064768844377641568960512000000000000
+result NzNat: 610
+result Number: s s X
+result Number: X + s s 0
+result Bool: true
